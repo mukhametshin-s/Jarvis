@@ -1,0 +1,2478 @@
+from assistant.app_launcher import launch_from_start_menu
+import ast
+import ctypes
+import json
+import os
+import re
+import subprocess
+import threading
+import time
+import webbrowser
+
+from datetime import datetime, date
+from pathlib import Path
+
+import psutil
+from PIL import ImageGrab
+
+from config import load_tasks, save_tasks
+
+
+# =========================================================
+# ТАЙМЕР
+# =========================================================
+
+timer_lock = threading.Lock()
+active_timer = None
+timer_end_time = None
+
+
+def speak_timer_finished():
+
+    from assistant.speech import speak
+
+    speak(
+        "Время вышло."
+    )
+
+
+def timer_finished():
+
+    global active_timer
+    global timer_end_time
+
+    with timer_lock:
+
+        active_timer = None
+        timer_end_time = None
+
+    speak_timer_finished()
+
+
+def start_timer(seconds):
+
+    global active_timer
+    global timer_end_time
+
+    if seconds <= 0:
+
+        return False
+
+    with timer_lock:
+
+        if active_timer is not None:
+
+            active_timer.cancel()
+
+        timer_end_time = (
+            time.time() + seconds
+        )
+
+        active_timer = threading.Timer(
+            seconds,
+            timer_finished
+        )
+
+        active_timer.daemon = True
+
+        active_timer.start()
+
+    return True
+
+
+def cancel_timer():
+
+    global active_timer
+    global timer_end_time
+
+    with timer_lock:
+
+        if active_timer is None:
+
+            return False
+
+        active_timer.cancel()
+
+        active_timer = None
+        timer_end_time = None
+
+    return True
+
+
+def get_timer_remaining():
+
+    with timer_lock:
+
+        if (
+            active_timer is None
+            or timer_end_time is None
+        ):
+
+            return None
+
+        remaining = (
+            timer_end_time - time.time()
+        )
+
+    if remaining <= 0:
+
+        return 0
+
+    return int(
+        remaining + 0.999
+    )
+
+
+def format_duration(seconds):
+
+    seconds = int(seconds)
+
+    hours = seconds // 3600
+    minutes = (
+        seconds % 3600
+    ) // 60
+    seconds_left = (
+        seconds % 60
+    )
+
+    parts = []
+
+    if hours:
+
+        if hours == 1:
+            parts.append("1 час")
+        elif 2 <= hours <= 4:
+            parts.append(
+                f"{hours} часа"
+            )
+        else:
+            parts.append(
+                f"{hours} часов"
+            )
+
+    if minutes:
+
+        if minutes == 1:
+            parts.append("1 минуту")
+        elif 2 <= minutes <= 4:
+            parts.append(
+                f"{minutes} минуты"
+            )
+        else:
+            parts.append(
+                f"{minutes} минут"
+            )
+
+    if seconds_left:
+
+        if seconds_left == 1:
+            parts.append("1 секунду")
+        elif 2 <= seconds_left <= 4:
+            parts.append(
+                f"{seconds_left} секунды"
+            )
+        else:
+            parts.append(
+                f"{seconds_left} секунд"
+            )
+
+    if not parts:
+
+        return "0 секунд"
+
+    return " ".join(parts)
+
+
+NUMBER_WORDS = {
+
+    "ноль": 0,
+    "один": 1,
+    "одна": 1,
+    "две": 2,
+    "два": 2,
+    "три": 3,
+    "четыре": 4,
+    "пять": 5,
+    "шесть": 6,
+    "семь": 7,
+    "восемь": 8,
+    "девять": 9,
+    "десять": 10,
+    "одиннадцать": 11,
+    "двенадцать": 12,
+    "тринадцать": 13,
+    "четырнадцать": 14,
+    "пятнадцать": 15,
+    "шестнадцать": 16,
+    "семнадцать": 17,
+    "восемнадцать": 18,
+    "девятнадцать": 19,
+    "двадцать": 20,
+    "тридцать": 30,
+    "сорок": 40,
+    "пятьдесят": 50,
+    "шестьдесят": 60,
+    "семьдесят": 70,
+    "восемьдесят": 80,
+    "девяносто": 90,
+    "сто": 100
+}
+
+
+def replace_number_words(text):
+
+    words = text.split()
+
+    result = []
+
+    for word in words:
+
+        if word in NUMBER_WORDS:
+
+            result.append(
+                str(NUMBER_WORDS[word])
+            )
+
+        else:
+
+            result.append(word)
+
+    return " ".join(result)
+
+
+def extract_timer_seconds(text):
+
+    text = normalize_text(
+        text
+    )
+
+    if (
+        "полчаса" in text
+    ):
+
+        return 30 * 60
+
+    if (
+        "полминуты" in text
+    ):
+
+        return 30
+
+    text = replace_number_words(
+        text
+    )
+
+    total_seconds = 0
+
+    hour_match = re.search(
+        r"(\d+(?:[.,]\d+)?)\s*(?:час|часа|часов)",
+        text
+    )
+
+    minute_match = re.search(
+        r"(\d+(?:[.,]\d+)?)\s*(?:минут|минута|минуты|мин)",
+        text
+    )
+
+    second_match = re.search(
+        r"(\d+(?:[.,]\d+)?)\s*(?:секунд|секунда|секунды|сек)",
+        text
+    )
+
+    if hour_match:
+
+        hours = float(
+            hour_match.group(1).replace(
+                ",",
+                "."
+            )
+        )
+
+        total_seconds += int(
+            hours * 3600
+        )
+
+    if minute_match:
+
+        minutes = float(
+            minute_match.group(1).replace(
+                ",",
+                "."
+            )
+        )
+
+        total_seconds += int(
+            minutes * 60
+        )
+
+    if second_match:
+
+        seconds = float(
+            second_match.group(1).replace(
+                ",",
+                "."
+            )
+        )
+
+        total_seconds += int(
+            seconds
+        )
+
+    if total_seconds > 0:
+
+        return total_seconds
+
+    simple_number = re.fullmatch(
+        r"\d+",
+        text.strip()
+    )
+
+    if simple_number:
+
+        return int(
+            simple_number.group()
+        )
+
+    return None
+
+
+# =========================================================
+# WINDOWS MEDIA KEYS
+# =========================================================
+
+VK_VOLUME_MUTE = 0xAD
+VK_VOLUME_DOWN = 0xAE
+VK_VOLUME_UP = 0xAF
+
+VK_MEDIA_NEXT_TRACK = 0xB0
+VK_MEDIA_PREV_TRACK = 0xB1
+VK_MEDIA_PLAY_PAUSE = 0xB3
+
+KEYEVENTF_KEYUP = 0x0002
+
+
+def press_key(key):
+
+    ctypes.windll.user32.keybd_event(
+        key,
+        0,
+        0,
+        0
+    )
+
+    ctypes.windll.user32.keybd_event(
+        key,
+        0,
+        KEYEVENTF_KEYUP,
+        0
+    )
+
+
+# =========================================================
+# ПРИЛОЖЕНИЯ
+# =========================================================
+
+APP_ALIASES = {
+
+    "яндекс": [
+        "yandex",
+        "yandex browser",
+        "browser"
+    ],
+
+    "яндекс браузер": [
+        "yandex",
+        "yandex browser",
+        "browser"
+    ],
+
+    "браузер": [
+        "yandex",
+        "yandex browser",
+        "browser"
+    ],
+
+    "хром": [
+        "chrome"
+    ],
+
+    "гугл хром": [
+        "chrome"
+    ],
+
+    "edge": [
+        "msedge"
+    ],
+
+    "эдж": [
+        "msedge"
+    ],
+
+    "firefox": [
+        "firefox"
+    ],
+
+    "фаерфокс": [
+        "firefox"
+    ],
+
+    "телеграм": [
+        "telegram"
+    ],
+
+    "telegram": [
+        "telegram"
+    ],
+
+    "стим": [
+        "steam"
+    ],
+
+    "steam": [
+        "steam"
+    ],
+
+    "дискорд": [
+        "discord"
+    ],
+
+    "discord": [
+        "discord"
+    ],
+
+    "вс код": [
+        "code"
+    ],
+
+    "visual studio code": [
+        "code"
+    ],
+
+    "vs code": [
+        "code"
+    ],
+
+    "калькулятор": [
+        "calculator"
+    ],
+
+    "дота": [
+        "dota2"
+    ],
+
+    "дота 2": [
+        "dota2"
+    ],
+
+    "dota 2": [
+        "dota2"
+    ],
+
+    "dota2": [
+        "dota2"
+    ]
+}
+
+
+KNOWN_PROCESSES = {
+
+    "яндекс браузер": [
+        "browser.exe"
+    ],
+
+    "яндекс": [
+        "browser.exe"
+    ],
+
+    "браузер": [
+        "browser.exe",
+        "chrome.exe",
+        "msedge.exe",
+        "firefox.exe"
+    ],
+
+    "телеграм": [
+        "telegram.exe",
+        "telegramdesktop.exe"
+    ],
+
+    "steam": [
+        "steam.exe"
+    ],
+
+    "стим": [
+        "steam.exe"
+    ],
+
+    "discord": [
+        "discord.exe"
+    ],
+
+    "дискорд": [
+        "discord.exe"
+    ],
+
+    "vs code": [
+        "code.exe"
+    ],
+
+    "вс код": [
+        "code.exe"
+    ],
+
+    "visual studio code": [
+        "code.exe"
+    ],
+
+    "хром": [
+        "chrome.exe"
+    ],
+
+    "гугл хром": [
+        "chrome.exe"
+    ],
+
+    "edge": [
+        "msedge.exe"
+    ],
+
+    "эдж": [
+        "msedge.exe"
+    ],
+
+    "firefox": [
+        "firefox.exe"
+    ],
+
+    "фаерфокс": [
+        "firefox.exe"
+    ],
+
+    "дота": [
+        "dota2.exe"
+    ],
+
+    "дота 2": [
+        "dota2.exe"
+    ],
+
+    "dota 2": [
+        "dota2.exe"
+    ],
+
+    "dota2": [
+        "dota2.exe"
+    ]
+}
+
+
+COMMON_PATHS = {
+
+    "steam": [
+        r"C:\Program Files (x86)\Steam\steam.exe",
+        r"C:\Program Files\Steam\steam.exe"
+    ],
+
+    "телеграм": [
+        os.path.expandvars(
+            r"%APPDATA%\Telegram Desktop\Telegram.exe"
+        )
+    ],
+
+    "discord": [
+        os.path.expandvars(
+            r"%LOCALAPPDATA%\Discord\Update.exe"
+        )
+    ],
+
+    "vs code": [
+        os.path.expandvars(
+            r"%LOCALAPPDATA%\Programs\Microsoft VS Code\Code.exe"
+        ),
+        r"C:\Program Files\Microsoft VS Code\Code.exe"
+    ],
+
+    "вс код": [
+        os.path.expandvars(
+            r"%LOCALAPPDATA%\Programs\Microsoft VS Code\Code.exe"
+        ),
+        r"C:\Program Files\Microsoft VS Code\Code.exe"
+    ],
+
+    "visual studio code": [
+        os.path.expandvars(
+            r"%LOCALAPPDATA%\Programs\Microsoft VS Code\Code.exe"
+        ),
+        r"C:\Program Files\Microsoft VS Code\Code.exe"
+    ],
+
+    "калькулятор": [
+        "calc.exe"
+    ]
+}
+
+
+def normalize_text(text):
+
+    return (
+        text
+        .lower()
+        .strip()
+        .replace("ё", "е")
+    )
+
+
+def find_app(app_name):
+
+    normalized = normalize_text(
+        app_name
+    )
+
+    aliases = APP_ALIASES.get(
+        normalized,
+        [normalized]
+    )
+
+    for alias in aliases:
+
+        paths = COMMON_PATHS.get(
+            alias,
+            []
+        )
+
+        for path in paths:
+
+            if path == "calc.exe":
+
+                return path
+
+            if os.path.exists(path):
+
+                return path
+
+        executable = shutil_which(
+            alias
+        )
+
+        if executable:
+
+            return executable
+
+    return None
+
+
+def shutil_which(name):
+
+    try:
+
+        import shutil
+
+        return shutil.which(name)
+
+    except Exception:
+
+        return None
+
+
+def launch_app(app_name):
+
+    normalized = normalize_text(
+        app_name
+    )
+
+    # Dota 2 запускаем через Steam App ID 570.
+    if normalized in [
+        "дота",
+        "дота 2",
+        "dota 2",
+        "dota2"
+    ]:
+
+        try:
+
+            subprocess.Popen(
+                [
+                    "cmd",
+                    "/c",
+                    "start",
+                    "",
+                    "steam://rungameid/570"
+                ],
+                shell=False
+            )
+
+            return True
+
+        except Exception as error:
+
+            print(
+                "Ошибка запуска Dota 2:",
+                error
+            )
+
+            return False
+
+    app_path = find_app(
+        app_name
+    )
+
+    if not app_path:
+
+        return False
+
+    try:
+
+        if app_path == "calc.exe":
+
+            subprocess.Popen(
+                ["calc.exe"]
+            )
+
+        elif app_path.lower().endswith(
+            "update.exe"
+        ):
+
+            subprocess.Popen(
+                [
+                    app_path,
+                    "--processStart",
+                    "Discord.exe"
+                ]
+            )
+
+        else:
+
+            subprocess.Popen(
+                [app_path]
+            )
+
+        return True
+
+    except Exception as error:
+
+        print(
+            "Ошибка запуска:",
+            error
+        )
+
+        return False
+
+def launch_unknown_app(app_name):
+
+    # Сначала пробуем старый механизм запуска.
+    if launch_app(app_name):
+        return "launched", app_name
+
+    # Затем ищем приложение в меню Пуск.
+    status, name, alternatives = launch_from_start_menu(
+        app_name
+    )
+
+    if status == "launched":
+        return "launched", name
+
+    if status == "ambiguous":
+        return "ambiguous", alternatives
+
+    if status == "error":
+        return "error", app_name
+
+    return "not_found", app_name
+# =========================================================
+# WINDOWS ОКНА
+# =========================================================
+
+def get_window_titles():
+
+    user32 = ctypes.windll.user32
+
+    EnumWindows = user32.EnumWindows
+    EnumWindowsProc = ctypes.WINFUNCTYPE(
+        ctypes.c_bool,
+        ctypes.c_void_p,
+        ctypes.c_void_p
+    )
+
+    GetWindowTextLengthW = (
+        user32.GetWindowTextLengthW
+    )
+
+    GetWindowTextW = (
+        user32.GetWindowTextW
+    )
+
+    IsWindowVisible = (
+        user32.IsWindowVisible
+    )
+
+    windows = []
+
+    def callback(hwnd, _):
+
+        if not IsWindowVisible(hwnd):
+
+            return True
+
+        length = GetWindowTextLengthW(
+            hwnd
+        )
+
+        if length == 0:
+
+            return True
+
+        buffer = ctypes.create_unicode_buffer(
+            length + 1
+        )
+
+        GetWindowTextW(
+            hwnd,
+            buffer,
+            length + 1
+        )
+
+        title = buffer.value.strip()
+
+        if title:
+
+            windows.append(
+                (hwnd, title)
+            )
+
+        return True
+
+    EnumWindows(
+        EnumWindowsProc(callback),
+        0
+    )
+
+    return windows
+
+
+def get_process_name_from_window(
+    hwnd
+):
+
+    user32 = ctypes.windll.user32
+
+    process_id = ctypes.c_ulong()
+
+    user32.GetWindowThreadProcessId(
+        hwnd,
+        ctypes.byref(process_id)
+    )
+
+    try:
+
+        process = psutil.Process(
+            process_id.value
+        )
+
+        return (
+            process.name()
+            .lower()
+        )
+
+    except Exception:
+
+        return ""
+
+
+def get_open_apps():
+
+    found = set()
+
+    windows = get_window_titles()
+
+    for hwnd, title in windows:
+
+        process_name = (
+            get_process_name_from_window(
+                hwnd
+            )
+        )
+
+        if process_name == "browser.exe":
+
+            found.add(
+                "Яндекс Браузер"
+            )
+
+        elif process_name in [
+            "telegram.exe",
+            "telegramdesktop.exe"
+        ]:
+
+            found.add(
+                "Telegram"
+            )
+
+        elif process_name == "steam.exe":
+
+            found.add(
+                "Steam"
+            )
+
+        elif process_name == "code.exe":
+
+            found.add(
+                "VS Code"
+            )
+
+        elif process_name == "discord.exe":
+
+            found.add(
+                "Discord"
+            )
+
+        elif process_name == "chrome.exe":
+
+            found.add(
+                "Google Chrome"
+            )
+
+        elif process_name == "msedge.exe":
+
+            found.add(
+                "Microsoft Edge"
+            )
+
+        elif process_name == "firefox.exe":
+
+            found.add(
+                "Firefox"
+            )
+
+        elif process_name == "dota2.exe":
+
+            found.add(
+                "Dota 2"
+            )
+
+    return sorted(found)
+
+
+# =========================================================
+# МУЗЫКА
+# =========================================================
+
+YANDEX_MUSIC_URL = (
+    "https://music.yandex.ru/"
+)
+
+
+def open_yandex_music():
+
+    webbrowser.open(
+        YANDEX_MUSIC_URL
+    )
+
+
+def music_play_pause():
+
+    press_key(
+        VK_MEDIA_PLAY_PAUSE
+    )
+
+
+def music_next():
+
+    press_key(
+        VK_MEDIA_NEXT_TRACK
+    )
+
+
+def music_previous():
+
+    press_key(
+        VK_MEDIA_PREV_TRACK
+    )
+
+
+def volume_up():
+
+    press_key(
+        VK_VOLUME_UP
+    )
+
+
+def volume_down():
+
+    press_key(
+        VK_VOLUME_DOWN
+    )
+
+
+def volume_mute():
+
+    press_key(
+        VK_VOLUME_MUTE
+    )
+
+
+# =========================================================
+# КАЛЬКУЛЯТОР
+# =========================================================
+
+def safe_calculate(expression):
+
+    expression = (
+        expression
+        .replace(",", ".")
+        .replace("×", "*")
+        .replace("х", "*")
+        .replace("÷", "/")
+        .replace("^", "**")
+    )
+
+    allowed_nodes = (
+        ast.Expression,
+        ast.BinOp,
+        ast.UnaryOp,
+        ast.Add,
+        ast.Sub,
+        ast.Mult,
+        ast.Div,
+        ast.Mod,
+        ast.Pow,
+        ast.USub,
+        ast.UAdd,
+        ast.Constant
+    )
+
+    try:
+
+        tree = ast.parse(
+            expression,
+            mode="eval"
+        )
+
+    except Exception:
+
+        return None
+
+    for node in ast.walk(tree):
+
+        if not isinstance(
+            node,
+            allowed_nodes
+        ):
+
+            return None
+
+        if isinstance(
+            node,
+            ast.Constant
+        ):
+
+            if not isinstance(
+                node.value,
+                (int, float)
+            ):
+
+                return None
+
+    try:
+
+        result = eval(
+            compile(
+                tree,
+                "<calculator>",
+                "eval"
+            ),
+            {
+                "__builtins__": {}
+            },
+            {}
+        )
+
+        if isinstance(
+            result,
+            float
+        ):
+
+            if result.is_integer():
+
+                return int(result)
+
+            return round(
+                result,
+                8
+            )
+
+        return result
+
+    except Exception:
+
+        return None
+
+
+def extract_math_expression(text):
+
+    text = normalize_text(
+        text
+    )
+
+    if (
+        "сколько будет" not in text
+        and "посчитай" not in text
+        and "вычисли" not in text
+        and "сколько" not in text
+    ):
+
+        return None
+
+    expression = text
+
+    prefixes = [
+        "сколько будет",
+        "посчитай",
+        "вычисли",
+        "сколько"
+    ]
+
+    for prefix in prefixes:
+
+        expression = expression.replace(
+            prefix,
+            ""
+        )
+
+    expression = expression.replace(
+        " процентов от ",
+        "% "
+    )
+
+    expression = replace_number_words(
+        expression
+    )
+
+    expression = expression.replace(
+        " плюс ",
+        " + "
+    )
+
+    expression = expression.replace(
+        " минус ",
+        " - "
+    )
+
+    expression = expression.replace(
+        " умножить на ",
+        " * "
+    )
+
+    expression = expression.replace(
+        " разделить на ",
+        " / "
+    )
+
+    expression = expression.replace(
+        " деленное на ",
+        " / "
+    )
+
+    expression = re.sub(
+        r"(\d+(?:\.\d+)?)\s*%\s*(\d+(?:\.\d+)?)",
+        r"(\1 / 100) * \2",
+        expression
+    )
+
+    expression = re.sub(
+        r"(\d+(?:\.\d+)?)\s*%\s+(\d+(?:\.\d+)?)",
+        r"(\1 / 100) * \2",
+        expression
+    )
+
+    expression = re.sub(
+        r"[^0-9+\-*/().%\s]",
+        "",
+        expression
+    )
+
+    expression = expression.strip()
+
+    if not expression:
+
+        return None
+
+    return expression
+
+
+# =========================================================
+# ЗАДАЧИ
+# =========================================================
+
+def add_task(task_text):
+
+    task_text = task_text.strip()
+
+    if not task_text:
+
+        return "Не понял, какую задачу добавить."
+
+    tasks = load_tasks()
+
+    tasks.append(
+        {
+            "text": task_text,
+            "created": datetime.now().isoformat(
+                timespec="minutes"
+            ),
+            "done": False
+        }
+    )
+
+    save_tasks(
+        tasks
+    )
+
+    return (
+        f"Добавил задачу: {task_text}."
+    )
+
+
+def get_today_tasks():
+
+    tasks = load_tasks()
+
+    active = [
+        task
+        for task in tasks
+        if not task.get("done", False)
+    ]
+
+    if not active:
+
+        return "На сегодня задач нет."
+
+    result = (
+        f"У тебя {len(active)} "
+        "активных задач."
+    )
+
+    for index, task in enumerate(
+        active[:10],
+        start=1
+    ):
+
+        result += (
+            f" {index}. "
+            f"{task['text']}."
+        )
+
+    return result
+
+
+def complete_task(task_text):
+
+    tasks = load_tasks()
+
+    task_text = normalize_text(
+        task_text
+    )
+
+    for task in tasks:
+
+        if task.get("done", False):
+
+            continue
+
+        if task_text in normalize_text(
+            task.get("text", "")
+        ):
+
+            task["done"] = True
+
+            save_tasks(
+                tasks
+            )
+
+            return (
+                f"Отметил выполненной: "
+                f"{task['text']}."
+            )
+
+    return (
+        "Не нашёл такую активную задачу."
+    )
+
+
+def get_tomorrow_tasks():
+
+    tasks = load_tasks()
+
+    active = [
+        task
+        for task in tasks
+        if not task.get("done", False)
+    ]
+
+    if not active:
+
+        return "На завтра задач нет."
+
+    return (
+        "На завтра пока нет "
+        "отдельно запланированных задач. "
+        "Активные задачи: "
+        f"{len(active)}."
+    )
+
+
+# =========================================================
+# ПОИСК ФАЙЛОВ
+# =========================================================
+
+SEARCH_ROOTS = [
+
+    Path.home() / "Documents",
+
+    Path.home() / "Desktop",
+
+    Path.home() / "Downloads",
+
+    Path.home() / "OneDrive" / "Документы",
+
+    Path.home() / "OneDrive" / "Desktop"
+]
+
+
+def search_files(query):
+
+    query = normalize_text(
+        query
+    )
+
+    if not query:
+
+        return []
+
+    results = []
+
+    for root in SEARCH_ROOTS:
+
+        if not root.exists():
+
+            continue
+
+        try:
+
+            for path in root.rglob("*"):
+
+                if len(results) >= 10:
+
+                    return results
+
+                if not path.is_file():
+
+                    continue
+
+                if query in normalize_text(
+                    path.name
+                ):
+
+                    results.append(
+                        path
+                    )
+
+        except (
+            PermissionError,
+            OSError
+        ):
+
+            continue
+
+    return results
+
+
+def format_file_search_results(
+    query
+):
+
+    results = search_files(
+        query
+    )
+
+    if not results:
+
+        return (
+            f"Не нашёл файлов по запросу "
+            f"{query}."
+        )
+
+    if len(results) == 1:
+
+        path = results[0]
+
+        return (
+            "Нашёл один файл. "
+            f"{path.parent.name}, "
+            f"{path.name}."
+        )
+
+    return (
+        f"Нашёл {len(results)} файлов. "
+        f"Самый подходящий: "
+        f"{results[0].name}, "
+        f"папка {results[0].parent.name}."
+    )
+
+
+# =========================================================
+# СКРИНШОТ
+# =========================================================
+
+SCREENSHOT_DIR = (
+    Path.home()
+    / "Pictures"
+    / "Friday"
+)
+
+
+def make_screenshot():
+
+    SCREENSHOT_DIR.mkdir(
+        parents=True,
+        exist_ok=True
+    )
+
+    timestamp = datetime.now().strftime(
+        "%Y-%m-%d_%H-%M-%S"
+    )
+
+    filename = (
+        f"Screenshot_{timestamp}.png"
+    )
+
+    path = (
+        SCREENSHOT_DIR
+        / filename
+    )
+
+    image = ImageGrab.grab()
+
+    image.save(
+        path
+    )
+
+    return path
+
+
+# =========================================================
+# ПОМОЩЬ
+# =========================================================
+
+HELP_TOPICS = {
+
+    "музыка": [
+        "Поставь музыку",
+        "Пауза",
+        "Продолжи",
+        "Следующий трек",
+        "Предыдущий трек",
+        "Громче",
+        "Тише",
+        "Выключи звук",
+        "Открой мой плейлист"
+    ],
+
+    "приложения": [
+        "Открой Яндекс Браузер",
+        "Открой Telegram",
+        "Открой Steam",
+        "Открой Discord",
+        "Открой VS Code",
+        "Открой Dota 2",
+        "Дота 2",
+        "Закрой Telegram",
+        "Закрой Steam",
+        "Закрой Discord",
+        "Закрой VS Code",
+        "Закрой Dota 2"
+    ],
+
+    "система": [
+        "Что у меня сейчас открыто",
+        "Который час",
+        "Громче",
+        "Тише",
+        "Выключи звук",
+        "Заблокируй компьютер",
+        "Выключи компьютер",
+        "Перезагрузи компьютер"
+    ],
+
+    "калькулятор": [
+        "Сколько будет 318 минус 124",
+        "Сколько 15 процентов от 2400",
+        "Посчитай 25 плюс 17",
+        "Посчитай 12 умножить на 8",
+        "Сколько будет 100 разделить на 4"
+    ],
+
+    "задачи": [
+        "Добавь задачу: сделать физику",
+        "Что мне сегодня нужно сделать",
+        "Что у меня завтра",
+        "Отметь физику выполненной"
+    ],
+
+    "таймер": [
+        "Поставь таймер на 30 секунд",
+        "Поставь таймер на 5 минут",
+        "Засеки 1 час",
+        "Сколько осталось",
+        "Отмени таймер"
+    ],
+
+    "файлы": [
+        "Найди мой проект по Python",
+        "Найди пятница",
+        "Найди презентацию"
+    ],
+
+    "скриншоты": [
+        "Сделай скриншот",
+        "Сделай скриншот и открой его"
+    ],
+
+    "интернет": [
+        "Найди Python 3.14",
+        "Поищи в Google погоду",
+        "Открой YouTube"
+    ]
+}
+
+
+def get_help_topics_text():
+
+    return (
+        "Доступны темы: музыка, приложения, "
+        "система, калькулятор, задачи, "
+        "таймер, файлы, скриншоты и интернет."
+    )
+
+
+def get_help_for_topic(topic):
+
+    topic = normalize_text(
+        topic
+    )
+
+    selected = None
+
+    for key in HELP_TOPICS:
+
+        if (
+            key in topic
+            or topic in key
+        ):
+
+            selected = key
+            break
+
+    if not selected:
+
+        return (
+            "Не понял тему. "
+            "Можно выбрать музыку, приложения, "
+            "систему, калькулятор, задачи, "
+            "таймер, файлы, скриншоты или интернет."
+        )
+
+    commands = HELP_TOPICS[
+        selected
+    ]
+
+    return (
+        f"Команды по теме {selected}: "
+        + "; ".join(commands)
+        + "."
+    )
+
+    # =====================================================
+    # УНИВЕРСАЛЬНЫЙ ЗАПУСК ПРИЛОЖЕНИЙ
+def get_process_names_for_app(
+    app_name
+):
+
+    normalized = normalize_text(
+        app_name
+    )
+
+    if normalized in KNOWN_PROCESSES:
+
+        return KNOWN_PROCESSES[
+            normalized
+        ]
+
+    aliases = APP_ALIASES.get(
+        normalized,
+        [normalized]
+    )
+
+    processes = []
+
+    for alias in aliases:
+
+        if alias.endswith(
+            ".exe"
+        ):
+
+            processes.append(
+                alias
+            )
+
+        else:
+
+            processes.append(
+                alias + ".exe"
+            )
+
+    return processes
+
+
+def close_app(app_name):
+
+    processes = (
+        get_process_names_for_app(
+            app_name
+        )
+    )
+
+    closed = False
+
+    for process in psutil.process_iter(
+        ["pid", "name"]
+    ):
+
+        try:
+
+            name = (
+                process.info["name"]
+                or ""
+            ).lower()
+
+            if name in processes:
+
+                process.terminate()
+
+                closed = True
+
+        except (
+            psutil.NoSuchProcess,
+            psutil.AccessDenied
+        ):
+
+            continue
+
+    return closed
+
+
+def lock_windows():
+
+    ctypes.windll.user32.LockWorkStation()
+
+
+def shutdown_windows():
+
+    subprocess.Popen(
+        [
+            "shutdown",
+            "/s",
+            "/t",
+            "0"
+        ]
+    )
+
+
+def restart_windows():
+
+    subprocess.Popen(
+        [
+            "shutdown",
+            "/r",
+            "/t",
+            "0"
+        ]
+    )
+
+
+# =========================================================
+# GOOGLE / YOUTUBE
+# =========================================================
+
+def google_search(query):
+
+    url = (
+        "https://www.google.com/search?q="
+        + query.replace(
+            " ",
+            "+"
+        )
+    )
+
+    webbrowser.open(
+        url
+    )
+
+
+def open_youtube():
+
+    webbrowser.open(
+        "https://www.youtube.com/"
+    )
+
+
+# =========================================================
+# ГЛАВНЫЙ ОБРАБОТЧИК
+# =========================================================
+
+def handle_command(text):
+
+    text = normalize_text(
+        text
+    )
+
+    # =====================================================
+    # ПОМОЩЬ
+    # =====================================================
+
+    if (
+        text.startswith("список команд")
+        or text.startswith("список коман")
+        or text.startswith("покажи команд")
+        or "какие команды ты знаешь" in text
+        or text == "что ты умеешь"
+        or (
+            "список" in text
+            and "команд" in text
+        )
+    ):
+
+        return (
+            "__HELP_TOPICS__"
+        )
+
+    # =====================================================
+    # ТАЙМЕР
+    # =====================================================
+
+    if (
+        text in [
+            "отмени таймер",
+            "отменить таймер",
+            "отключи таймер",
+            "убери таймер",
+            "сбрось таймер"
+        ]
+    ):
+
+        if cancel_timer():
+
+            return "Таймер отменён."
+
+        return "Сейчас активного таймера нет."
+
+    if (
+        text in [
+            "сколько осталось",
+            "сколько осталось до конца таймера",
+            "сколько времени осталось",
+            "сколько осталось таймеру",
+            "сколько осталось на таймере"
+        ]
+    ):
+
+        remaining = get_timer_remaining()
+
+        if remaining is None:
+
+            return "Сейчас активного таймера нет."
+
+        return (
+            "До конца таймера осталось "
+            f"{format_duration(remaining)}."
+        )
+
+    timer_seconds = extract_timer_seconds(
+        text
+    )
+
+    if (
+        timer_seconds is not None
+        and (
+            "таймер" in text
+            or "засеки" in text
+            or "поставь" in text
+            or re.fullmatch(
+                r"\d+",
+                text
+            )
+        )
+    ):
+
+        if start_timer(
+            timer_seconds
+        ):
+
+            return (
+                "Таймер поставлен на "
+                f"{format_duration(timer_seconds)}."
+            )
+
+    # =====================================================
+    # ЧТО ОТКРЫТО
+    # =====================================================
+
+    if (
+        "что у меня сейчас открыто" in text
+        or "что сейчас открыто" in text
+        or "какие программы открыты" in text
+        or "что у меня открыто" in text
+    ):
+
+        apps = get_open_apps()
+
+        if not apps:
+
+            return (
+                "Сейчас я не вижу открытых "
+                "поддерживаемых приложений."
+            )
+
+        if len(apps) == 1:
+
+            return (
+                f"Сейчас открыт {apps[0]}."
+            )
+
+        return (
+            "Сейчас открыты "
+            + ", ".join(apps[:-1])
+            + " и "
+            + apps[-1]
+            + "."
+        )
+
+    # =====================================================
+    # МУЗЫКА — ЯНДЕКС MUSIC WEB
+    # =====================================================
+
+    if (
+        "открой яндекс музыку" in text
+        or "открой музыку" in text
+        or "открой мой плейлист" in text
+    ):
+
+        open_yandex_music()
+
+        return (
+            "Открываю Яндекс Музыку."
+        )
+
+    if text in [
+        "поставь музыку",
+        "включи музыку",
+        "включи музыку пожалуйста"
+    ]:
+
+        open_yandex_music()
+
+        press_key(
+            VK_MEDIA_PLAY_PAUSE
+        )
+
+        return (
+            "Включаю Яндекс Музыку."
+        )
+
+    if text in [
+        "пауза",
+        "поставь на паузу",
+        "поставь аудио на паузу",
+        "поставь музыку на паузу"
+    ]:
+
+        music_play_pause()
+
+        return "Пауза."
+
+    if text in [
+        "продолжи",
+        "продолжи музыку",
+        "продолжи аудио",
+        "включи обратно"
+    ]:
+
+        music_play_pause()
+
+        return "Продолжаю воспроизведение."
+
+    if (
+        "следующий трек" in text
+        or "следующая песня" in text
+        or "следующее аудио" in text
+    ):
+
+        music_next()
+
+        return "Переключаю на следующий трек."
+
+    if (
+        "предыдущий трек" in text
+        or "предыдущая песня" in text
+        or "предыдущее аудио" in text
+    ):
+
+        music_previous()
+
+        return "Переключаю на предыдущий трек."
+
+    if text in [
+        "громче",
+        "сделай громче",
+        "прибавь звук",
+        "увеличь громкость"
+    ]:
+
+        volume_up()
+
+        return "Делаю громче."
+
+    if text in [
+        "тише",
+        "сделай тише",
+        "убавь звук",
+        "уменьши громкость"
+    ]:
+
+        volume_down()
+
+        return "Делаю тише."
+
+    if text in [
+        "выключи звук",
+        "без звука",
+        "убери звук",
+        "выключи громкость"
+    ]:
+
+        volume_mute()
+
+        return "Выключаю звук."
+
+    # =====================================================
+    # КАЛЬКУЛЯТОР
+    # =====================================================
+
+    math_expression = (
+        extract_math_expression(
+            text
+        )
+    )
+
+    if math_expression:
+
+        result = safe_calculate(
+            math_expression
+        )
+
+        if result is not None:
+
+            return str(result)
+
+        return (
+            "Не смог посчитать это выражение."
+        )
+
+    # =====================================================
+    # ЗАДАЧИ
+    # =====================================================
+
+    if text.startswith(
+        "добавь задачу"
+    ):
+
+        task = text[
+            len("добавь задачу"):
+        ].strip()
+
+        if task.startswith(":"):
+
+            task = task[1:].strip()
+
+        return add_task(
+            task
+        )
+
+    if (
+        "что мне сегодня нужно сделать"
+        in text
+        or "что у меня сегодня" in text
+        or "покажи задачи" in text
+    ):
+
+        return get_today_tasks()
+
+    if (
+        "что у меня завтра" in text
+        or "что завтра" in text
+    ):
+
+        return get_tomorrow_tasks()
+
+    if (
+        text.startswith(
+            "отметь "
+        )
+        and (
+            " выполненной" in text
+            or " выполнено" in text
+        )
+    ):
+
+        task = text.replace(
+            "отметь ",
+            "",
+            1
+        )
+
+        task = task.replace(
+            " выполненной",
+            ""
+        )
+
+        task = task.replace(
+            " выполнено",
+            ""
+        )
+
+        return complete_task(
+            task.strip()
+        )
+
+    # =====================================================
+    # ПОИСК ФАЙЛОВ
+    # =====================================================
+
+    if (
+        text.startswith(
+            "найди мой "
+        )
+        or text.startswith(
+            "найди файл "
+        )
+        or text.startswith(
+            "найди проект "
+        )
+        or text.startswith(
+            "поищи файл "
+        )
+    ):
+
+        query = text
+
+        for prefix in [
+            "найди мой ",
+            "найди файл ",
+            "найди проект ",
+            "поищи файл "
+        ]:
+
+            query = query.replace(
+                prefix,
+                "",
+                1
+            )
+
+        return format_file_search_results(
+            query
+        )
+
+    # =====================================================
+    # СКРИНШОТ
+    # =====================================================
+
+    if (
+        "сделай скриншот и открой его"
+        in text
+    ):
+
+        try:
+
+            path = make_screenshot()
+
+            os.startfile(
+                path
+            )
+
+            return (
+                "Готово. Сделал скриншот "
+                "и открыл его."
+            )
+
+        except Exception as error:
+
+            print(
+                "Ошибка скриншота:",
+                error
+            )
+
+            return (
+                "Не получилось сделать скриншот."
+            )
+
+    if text in [
+        "сделай скриншот",
+        "сделай снимок экрана",
+        "сфотографируй экран"
+    ]:
+
+        try:
+
+            path = make_screenshot()
+
+            return (
+                "Скриншот сохранён "
+                f"в папке Pictures Пятница. "
+                f"Имя файла: {path.name}."
+            )
+
+        except Exception as error:
+
+            print(
+                "Ошибка скриншота:",
+                error
+            )
+
+            return (
+                "Не получилось сделать скриншот."
+            )
+
+    # =====================================================
+    # ОТКРЫТИЕ ПРИЛОЖЕНИЙ
+    # =====================================================
+
+    if (
+        "открой браузер" in text
+        or "открой яндекс" in text
+        or "открой яндекс браузер" in text
+    ):
+
+        if launch_app(
+            "браузер"
+        ):
+
+            return (
+                "Открываю Яндекс Браузер."
+            )
+
+        webbrowser.open(
+            "https://www.google.com/"
+        )
+
+        return (
+            "Не нашёл Яндекс Браузер. "
+            "Открыл браузер по умолчанию."
+        )
+
+    # =====================================================
+    # DOTA 2
+    # =====================================================
+
+    if text in [
+        "дота",
+        "дота 2",
+        "dota 2",
+        "dota2"
+    ] or (
+        "открой dota 2" in text
+        or "запусти dota 2" in text
+        or "включи dota 2" in text
+        or "открой доту 2" in text
+        or "запусти доту 2" in text
+        or "включи доту 2" in text
+        or "открой доту" in text
+        or "запусти доту" in text
+        or "включи доту" in text
+    ):
+
+        if launch_app(
+            "дота 2"
+        ):
+
+            return (
+                "Запускаю Dota 2."
+            )
+
+        return (
+            "Не смог запустить Dota 2."
+        )
+
+    for app_name in [
+        "телеграм",
+        "telegram",
+        "стим",
+        "steam",
+        "дискорд",
+        "discord",
+        "вс код",
+        "visual studio code",
+        "vs code",
+    ]:
+
+        if (
+            f"открой {app_name}" in text
+            or text == app_name
+        ):
+
+            launched = launch_app(app_name)
+
+            if not launched:
+                status, result, alternatives = launch_from_start_menu(app_name)
+                launched = status == "launched"
+
+            if launched:
+                readable = {
+                    "телеграм": "Telegram",
+                    "telegram": "Telegram",
+                    "стим": "Steam",
+                    "steam": "Steam",
+                    "дискорд": "Discord",
+                    "discord": "Discord",
+                    "вс код": "VS Code",
+                    "visual studio code": "VS Code",
+                    "vs code": "VS Code",
+                    "калькулятор": "калькулятор"
+                }.get(app_name, app_name)
+
+                return f"Открываю {readable}."
+
+            return f"Не смог открыть {app_name}."
+
+    # =====================================================
+    # ЗАКРЫТИЕ ПРИЛОЖЕНИЙ
+    # =====================================================
+
+    for app_name in [
+        "яндекс браузер",
+        "яндекс",
+        "браузер",
+        "телеграм",
+        "telegram",
+        "steam",
+        "стим",
+        "discord",
+        "дискорд",
+        "vs code",
+        "вс код",
+        "visual studio code",
+        "chrome",
+        "хром",
+        "дота",
+        "дота 2",
+        "dota 2",
+        "dota2"
+    ]:
+
+        if (
+            f"закрой {app_name}" in text
+            or f"выключи {app_name}" in text
+        ):
+
+            if close_app(
+                app_name
+            ):
+
+                readable = {
+
+                    "яндекс браузер": "Яндекс Браузер",
+                    "яндекс": "Яндекс Браузер",
+                    "браузер": "браузер",
+                    "телеграм": "Telegram",
+                    "telegram": "Telegram",
+                    "steam": "Steam",
+                    "стим": "Steam",
+                    "discord": "Discord",
+                    "дискорд": "Discord",
+                    "vs code": "VS Code",
+                    "вс код": "VS Code",
+                    "visual studio code": "VS Code",
+                    "chrome": "Google Chrome",
+                    "хром": "Google Chrome",
+                    "дота": "Dota 2",
+                    "дота 2": "Dota 2",
+                    "dota 2": "Dota 2",
+                    "dota2": "Dota 2"
+
+                }.get(
+                    app_name,
+                    app_name
+                )
+
+                return (
+                    f"Закрываю {readable}."
+                )
+
+            readable = {
+
+                "дота": "Dota 2",
+                "дота 2": "Dota 2",
+                "dota 2": "Dota 2",
+                "dota2": "Dota 2"
+
+            }.get(
+                app_name,
+                app_name
+            )
+
+            return (
+                f"{readable} сейчас не запущена."
+            )
+
+    # =====================================================
+    # WINDOWS
+    # =====================================================
+
+    if (
+        "заблокируй компьютер" in text
+        or "заблокируй виндовс" in text
+    ):
+
+        lock_windows()
+
+        return "Блокирую компьютер."
+
+    # =====================================================
+    # ВЫКЛЮЧЕНИЕ
+    # =====================================================
+
+    if (
+        "выключи компьютер" in text
+        or "выключи пк" in text
+    ):
+
+        return (
+            "__CONFIRM_SHUTDOWN__"
+        )
+
+    # =====================================================
+    # ПЕРЕЗАГРУЗКА
+    # =====================================================
+
+    if (
+        "перезагрузи компьютер" in text
+        or "перезагрузи пк" in text
+    ):
+
+        return (
+            "__CONFIRM_RESTART__"
+        )
+
+    # =====================================================
+    # GOOGLE
+    # =====================================================
+
+    if (
+        text.startswith(
+            "найди "
+        )
+        and "мой" not in text
+    ):
+
+        query = text[
+            len("найди "):
+        ].strip()
+
+        if query:
+
+            google_search(
+                query
+            )
+
+            return (
+                f"Ищу {query}."
+            )
+
+    if text.startswith(
+        "поищи "
+    ):
+
+        query = text[
+            len("поищи "):
+        ].strip()
+
+        if query:
+
+            google_search(
+                query
+            )
+
+            return (
+                f"Ищу {query}."
+            )
+
+    # =====================================================
+    # YOUTUBE
+    # =====================================================
+
+    if (
+        "открой youtube" in text
+        or "открой ютуб" in text
+    ):
+
+        open_youtube()
+
+        return "Открываю YouTube."
+
+    # =====================================================
+    # НЕИЗВЕСТНО
+    # =====================================================
+
+
+    # =====================================================
+    # ????????????? ?????? ??????????
+    # =====================================================
+
+
+    launch_prefixes = [
+        "\u043e\u0442\u043a\u0440\u043e\u0439 ",
+        "\u0437\u0430\u043f\u0443\u0441\u0442\u0438 ",
+        "\u0432\u043a\u043b\u044e\u0447\u0438 "
+    ]
+
+    for prefix in launch_prefixes:
+        if text.startswith(prefix):
+            app_name = text[len(prefix):].strip()
+
+            for ending in [
+                " \u043f\u043e\u0436\u0430\u043b\u0443\u0439\u0441\u0442\u0430",
+                " \u0434\u043b\u044f \u043c\u0435\u043d\u044f",
+                " \u043f\u0440\u0438\u043b\u043e\u0436\u0435\u043d\u0438\u0435"
+            ]:
+                if app_name.endswith(ending):
+                    app_name = app_name[:-len(ending)].strip()
+
+            if not app_name:
+                return "\u041d\u0435 \u043f\u043e\u043d\u044f\u043b, \u043a\u0430\u043a\u043e\u0435 \u043f\u0440\u0438\u043b\u043e\u0436\u0435\u043d\u0438\u0435 \u043e\u0442\u043a\u0440\u044b\u0442\u044c."
+
+            status, result, alternatives = launch_from_start_menu(app_name)
+
+            if status == "launched":
+                return f"\u041e\u0442\u043a\u0440\u044b\u0432\u0430\u044e {result}."
+
+            if status == "ambiguous":
+                return (
+                    "\u041d\u0430\u0448\u0451\u043b \u043d\u0435\u0441\u043a\u043e\u043b\u044c\u043a\u043e \u043f\u043e\u0434\u0445\u043e\u0434\u044f\u0449\u0438\u0445 \u043f\u0440\u0438\u043b\u043e\u0436\u0435\u043d\u0438\u0439: "
+                    + ", ".join(alternatives)
+                    + ". \u0423\u0442\u043e\u0447\u043d\u0438 \u043d\u0430\u0437\u0432\u0430\u043d\u0438\u0435."
+                )
+
+            if status == "error":
+                return f"\u041d\u0435 \u043f\u043e\u043b\u0443\u0447\u0438\u043b\u043e\u0441\u044c \u0437\u0430\u043f\u0443\u0441\u0442\u0438\u0442\u044c {app_name}."
+
+            return f"\u041d\u0435 \u043d\u0430\u0448\u0451\u043b \u043f\u0440\u0438\u043b\u043e\u0436\u0435\u043d\u0438\u0435 {app_name}."
+
+    return None

@@ -1,0 +1,190 @@
+import math
+import time
+import threading
+import collections
+import msvcrt
+import audioop
+import speech_recognition as sr
+
+from config import load_settings
+from assistant.speech import is_speaking, stop_speaking
+
+recognizer = sr.Recognizer()
+recognizer.dynamic_energy_threshold = True
+recognizer.pause_threshold = 0.8
+recognizer.phrase_threshold = 0.3
+
+# Событие немедленного прерывания прослушивания (например, при вводе текста или нажатии кнопок)
+listen_abort_event = threading.Event()
+
+
+def abort_listening():
+    """Сигнал для немедленного выхода из listen() без задержек."""
+    listen_abort_event.set()
+
+
+def check_keyboard_interrupt():
+    """Проверяет нажатие любой клавиши для мгновенного прерывания речи."""
+    if msvcrt.kbhit():
+        try:
+            # Очищаем буфер нажатых клавиш
+            while msvcrt.kbhit():
+                msvcrt.getch()
+        except Exception:
+            pass
+        if is_speaking():
+            print("\n⏹️ Прерывание речи клавишей...")
+            stop_speaking()
+            return True
+    return False
+
+
+def listen(timeout=None, phrase_time_limit=None):
+    """
+    Слушает микрофон.
+    Поддерживает мгновенную отмену через abort_listening() и не захватывает
+    собственный голос ассистента из динамиков ноутбука.
+    """
+    # Если ассистент сейчас говорит — ждем завершения речи, чтобы микрофон не ловил эхо
+    while is_speaking():
+        if check_keyboard_interrupt() or listen_abort_event.is_set():
+            listen_abort_event.clear()
+            return ""
+        time.sleep(0.05)
+
+    if listen_abort_event.is_set():
+        listen_abort_event.clear()
+        return ""
+    settings = load_settings()
+
+    microphone_index = settings.get("microphone_index")
+    # Преобразуем 0 или целое число, если None — системный микрофон
+    if microphone_index is not None:
+        try:
+            microphone_index = int(microphone_index)
+        except (ValueError, TypeError):
+            microphone_index = None
+
+    if timeout is None:
+        timeout = settings.get("listen_timeout", 15)
+
+    if phrase_time_limit is None:
+        phrase_time_limit = settings.get("phrase_time_limit", 12)
+
+    language = settings.get("language", "ru-RU")
+
+    try:
+        microphone = sr.Microphone(device_index=microphone_index)
+    except Exception as e:
+        print(f"⚠️ Ошибка инициализации микрофона #{microphone_index}: {e}, использую системный по умолчанию.")
+        microphone = sr.Microphone()
+
+    try:
+        with microphone as source:
+            # Быстрая адаптация к фоновому шуму (только если ассистент не говорит прямо сейчас)
+            if not is_speaking():
+                recognizer.adjust_for_ambient_noise(source, duration=0.2)
+
+            seconds_per_buffer = float(source.CHUNK) / source.SAMPLE_RATE
+            pause_buffer_count = int(math.ceil(recognizer.pause_threshold / seconds_per_buffer))
+            phrase_buffer_count = int(math.ceil(recognizer.phrase_threshold / seconds_per_buffer))
+            non_speaking_buffer_count = int(math.ceil(recognizer.non_speaking_duration / seconds_per_buffer))
+
+            elapsed_time = 0
+            frames = collections.deque()
+            speaking_detected = False
+
+            # 1. Ждем начала речи пользователя
+            while True:
+                if listen_abort_event.is_set():
+                    listen_abort_event.clear()
+                    return ""
+
+                check_keyboard_interrupt()
+
+                buffer = source.stream.read(source.CHUNK)
+                if not buffer:
+                    break
+
+                frames.append(buffer)
+                if len(frames) > non_speaking_buffer_count:
+                    frames.popleft()
+
+                elapsed_time += seconds_per_buffer
+                if timeout and elapsed_time > timeout:
+                    return ""
+
+                energy = audioop.rms(buffer, source.SAMPLE_WIDTH)
+
+                if energy > recognizer.energy_threshold:
+                    speaking_detected = True
+                    break
+
+                # Динамическая подстройка порога шума (только в тишине)
+                if recognizer.dynamic_energy_threshold:
+                    damping = recognizer.dynamic_energy_adjustment_damping ** seconds_per_buffer
+                    target_energy = energy * recognizer.dynamic_energy_ratio
+                    recognizer.energy_threshold = recognizer.energy_threshold * damping + target_energy * (1 - damping)
+
+            if not speaking_detected or listen_abort_event.is_set():
+                listen_abort_event.clear()
+                return ""
+
+            # 2. Записываем речь пользователя до паузы
+            phrase_frames = list(frames)
+            phrase_elapsed = 0
+            pause_count = 0
+
+            while True:
+                if listen_abort_event.is_set():
+                    listen_abort_event.clear()
+                    return ""
+
+                check_keyboard_interrupt()
+
+                buffer = source.stream.read(source.CHUNK)
+                if not buffer:
+                    break
+
+                phrase_frames.append(buffer)
+                phrase_elapsed += seconds_per_buffer
+
+                if phrase_time_limit and phrase_elapsed > phrase_time_limit:
+                    break
+
+                energy = audioop.rms(buffer, source.SAMPLE_WIDTH)
+                if energy > recognizer.energy_threshold:
+                    pause_count = 0
+                else:
+                    pause_count += 1
+
+                if pause_count > pause_buffer_count:
+                    # Пользователь закончил говорить
+                    break
+
+            if listen_abort_event.is_set():
+                listen_abort_event.clear()
+                return ""
+
+            raw_audio_data = b"".join(phrase_frames)
+            audio = sr.AudioData(raw_audio_data, source.SAMPLE_RATE, source.SAMPLE_WIDTH)
+
+    except sr.WaitTimeoutError:
+        return ""
+    except Exception as e:
+        print("⚠️ Ошибка захвата звука:", e)
+        return ""
+
+    # Распознавание речи
+    try:
+        text = recognizer.recognize_google(audio, language=language)
+        text = text.strip()
+        if text:
+            print(f"🗣️ Ты сказал: {text}")
+            return text.lower()
+        return ""
+    except sr.UnknownValueError:
+        return ""
+    except sr.RequestError as error:
+        print("❌ Ошибка сервиса распознавания Google:", error)
+        return ""

@@ -1,0 +1,1053 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>FRIDAY // STARK OS</title>
+    <style>
+        * {
+            box-sizing: border-box;
+            margin: 0;
+            padding: 0;
+            user-select: none;
+            font-family: 'Segoe UI', -apple-system, BlinkMacSystemFont, Roboto, sans-serif;
+        }
+
+        body {
+            background: radial-gradient(circle at center, #06111e 0%, #02060d 70%, #000205 100%);
+            color: #00f0ff;
+            height: 100vh;
+            width: 100vw;
+            overflow: hidden;
+            display: flex;
+            flex-direction: column;
+            justify-content: space-between;
+            position: relative;
+            border: 1px solid rgba(0, 240, 255, 0.25);
+            box-shadow: inset 0 0 40px rgba(0, 240, 255, 0.08);
+        }
+
+        /* Сканирующая линия HUD */
+        body::after {
+            content: "";
+            position: absolute;
+            top: 0; left: 0; right: 0; bottom: 0;
+            background: linear-gradient(rgba(18, 16, 16, 0) 50%, rgba(0, 240, 255, 0.02) 50%);
+            background-size: 100% 4px;
+            pointer-events: none;
+            z-index: 100;
+        }
+
+        /* Верхняя панель (перетаскивание окна) */
+        .titlebar {
+            height: 44px;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            padding: 0 16px;
+            background: rgba(3, 15, 29, 0.7);
+            border-bottom: 1px solid rgba(0, 240, 255, 0.2);
+            -webkit-app-region: drag;
+            pywebview-drag-region: true;
+            z-index: 50;
+        }
+
+        .titlebar-left {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+        }
+
+        .status-dot {
+            width: 8px;
+            height: 8px;
+            border-radius: 50%;
+            background: #00f0ff;
+            box-shadow: 0 0 10px #00f0ff;
+            animation: pulse-dot 2s infinite ease-in-out;
+        }
+
+        @keyframes pulse-dot {
+            0%, 100% { opacity: 0.4; transform: scale(0.9); }
+            50% { opacity: 1; transform: scale(1.15); box-shadow: 0 0 14px #00f0ff; }
+        }
+
+        .title-text {
+            font-size: 11px;
+            letter-spacing: 2.5px;
+            font-weight: 700;
+            color: #00f0ff;
+            text-shadow: 0 0 8px rgba(0, 240, 255, 0.6);
+        }
+
+        .titlebar-right {
+            display: flex;
+            gap: 6px;
+            -webkit-app-region: no-drag;
+            pywebview-drag-region: false;
+        }
+
+        .win-btn {
+            background: transparent;
+            border: 1px solid rgba(0, 240, 255, 0.3);
+            color: #00f0ff;
+            width: 26px;
+            height: 26px;
+            border-radius: 4px;
+            cursor: pointer;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-size: 13px;
+            transition: all 0.2s;
+        }
+
+        .win-btn:hover {
+            background: rgba(0, 240, 255, 0.25);
+            box-shadow: 0 0 10px rgba(0, 240, 255, 0.6);
+        }
+
+        .win-btn.close:hover {
+            background: rgba(255, 40, 80, 0.3);
+            border-color: #ff2850;
+            color: #ff2850;
+            box-shadow: 0 0 10px rgba(255, 40, 80, 0.6);
+        }
+
+        /* Центральная зона с 3D сферой */
+        .sphere-container {
+            flex: 1;
+            position: relative;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            overflow: hidden;
+            cursor: pointer;
+        }
+
+        canvas#sphereCanvas {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            z-index: 10;
+        }
+
+        /* Статус ассистента над сферой */
+        .state-banner {
+            position: absolute;
+            top: 20px;
+            left: 50%;
+            transform: translateX(-50%);
+            z-index: 20;
+            text-align: center;
+            pointer-events: none;
+        }
+
+        .state-tag {
+            font-size: 10px;
+            letter-spacing: 3px;
+            text-transform: uppercase;
+            color: rgba(0, 240, 255, 0.7);
+            margin-bottom: 4px;
+        }
+
+        .state-title {
+            font-size: 14px;
+            letter-spacing: 2px;
+            font-weight: 600;
+            color: #ffffff;
+            text-shadow: 0 0 12px rgba(0, 240, 255, 0.8);
+            transition: color 0.3s;
+        }
+
+        /* Нижняя информационная панель HUD */
+        .bottom-panel {
+            padding: 14px 18px;
+            background: rgba(3, 14, 27, 0.85);
+            border-top: 1px solid rgba(0, 240, 255, 0.2);
+            z-index: 50;
+            display: flex;
+            flex-direction: column;
+            gap: 10px;
+            backdrop-filter: blur(10px);
+        }
+
+        /* Единая лента диалога (текст + голос) */
+        .dialog-box {
+            height: 155px;
+            max-height: 180px;
+            overflow-y: auto;
+            background: rgba(0, 18, 35, 0.7);
+            border: 1px solid rgba(0, 240, 255, 0.25);
+            border-radius: 6px;
+            padding: 8px 10px;
+            display: flex;
+            flex-direction: column;
+            gap: 8px;
+            scroll-behavior: smooth;
+        }
+
+        .dialog-box::-webkit-scrollbar {
+            width: 4px;
+        }
+        .dialog-box::-webkit-scrollbar-thumb {
+            background: rgba(0, 240, 255, 0.4);
+            border-radius: 2px;
+        }
+
+        .msg-item {
+            display: flex;
+            flex-direction: column;
+            gap: 2px;
+            animation: fadeInMsg 0.15s ease-out;
+        }
+
+        @keyframes fadeInMsg {
+            from { opacity: 0; transform: translateY(3px); }
+            to { opacity: 1; transform: translateY(0); }
+        }
+
+        .msg-meta {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            font-size: 9px;
+            letter-spacing: 1.2px;
+            text-transform: uppercase;
+        }
+
+        .msg-meta .author-user {
+            color: #38ffff;
+            font-weight: 600;
+        }
+
+        .msg-meta .author-bot {
+            color: #ffe259;
+            font-weight: 600;
+            text-shadow: 0 0 6px rgba(255, 226, 89, 0.4);
+        }
+
+        .msg-meta .author-sys {
+            color: rgba(0, 240, 255, 0.6);
+        }
+
+        .msg-meta .msg-time {
+            font-size: 8px;
+            color: rgba(255, 255, 255, 0.4);
+        }
+
+        .msg-bubble {
+            font-size: 12px;
+            line-height: 1.35;
+            padding: 6px 10px;
+            border-radius: 4px;
+            word-wrap: break-word;
+            white-space: pre-wrap;
+        }
+
+        .msg-item.user .msg-bubble {
+            background: rgba(0, 240, 255, 0.08);
+            border-left: 2px solid #00f0ff;
+            color: #e6faff;
+        }
+
+        .msg-item.bot .msg-bubble {
+            background: rgba(255, 226, 89, 0.08);
+            border-left: 2px solid #ffe259;
+            color: #fffde6;
+            text-shadow: 0 0 5px rgba(255, 226, 89, 0.2);
+        }
+
+        .msg-item.sys .msg-bubble {
+            background: rgba(0, 30, 50, 0.3);
+            border-left: 2px solid rgba(0, 240, 255, 0.3);
+            color: #9cdbf0;
+            font-size: 11px;
+            font-style: italic;
+        }
+
+        /* Строка ввода и кнопок */
+        .controls-row {
+            display: flex;
+            gap: 8px;
+            align-items: center;
+        }
+
+        .text-input-wrap {
+            flex: 1;
+            position: relative;
+        }
+
+        .text-input {
+            width: 100%;
+            height: 36px;
+            background: rgba(0, 30, 50, 0.6);
+            border: 1px solid rgba(0, 240, 255, 0.3);
+            border-radius: 6px;
+            padding: 0 12px;
+            color: #ffffff;
+            font-size: 12px;
+            letter-spacing: 0.5px;
+            outline: none;
+            transition: all 0.2s;
+        }
+
+        .text-input:focus {
+            border-color: #00f0ff;
+            box-shadow: 0 0 12px rgba(0, 240, 255, 0.4);
+            background: rgba(0, 40, 70, 0.8);
+        }
+
+        .action-btn {
+            height: 36px;
+            padding: 0 14px;
+            background: rgba(0, 240, 255, 0.1);
+            border: 1px solid rgba(0, 240, 255, 0.4);
+            border-radius: 6px;
+            color: #00f0ff;
+            font-size: 11px;
+            letter-spacing: 1px;
+            font-weight: 600;
+            text-transform: uppercase;
+            cursor: pointer;
+            display: flex;
+            align-items: center;
+            gap: 6px;
+            transition: all 0.2s;
+            white-space: nowrap;
+        }
+
+        .action-btn:hover {
+            background: rgba(0, 240, 255, 0.3);
+            box-shadow: 0 0 14px rgba(0, 240, 255, 0.6);
+            color: #ffffff;
+        }
+
+        .action-btn.danger {
+            border-color: rgba(255, 60, 90, 0.5);
+            color: #ff3c5a;
+        }
+        .action-btn.danger:hover {
+            background: rgba(255, 60, 90, 0.3);
+            box-shadow: 0 0 14px rgba(255, 60, 90, 0.6);
+            color: #ffffff;
+        }
+
+        .action-btn.success {
+            border-color: rgba(0, 255, 170, 0.5);
+            color: #00ffaa;
+        }
+        .action-btn.success:hover {
+            background: rgba(0, 255, 170, 0.3);
+            box-shadow: 0 0 14px rgba(0, 255, 170, 0.6);
+            color: #ffffff;
+        }
+
+        /* Декоративные уголки HUD */
+        .corner {
+            position: absolute;
+            width: 12px;
+            height: 12px;
+            pointer-events: none;
+            z-index: 40;
+        }
+        .corner.tl { top: 48px; left: 8px; border-top: 2px solid #00f0ff; border-left: 2px solid #00f0ff; }
+        .corner.tr { top: 48px; right: 8px; border-top: 2px solid #00f0ff; border-right: 2px solid #00f0ff; }
+        .corner.bl { bottom: 120px; left: 8px; border-bottom: 2px solid #00f0ff; border-left: 2px solid #00f0ff; }
+        .corner.br { bottom: 120px; right: 8px; border-bottom: 2px solid #00f0ff; border-right: 2px solid #00f0ff; }
+
+        /* ========================================================= */
+        /* ПАНЕЛЬ НАСТРОЕК API (STARK HUD MODAL)                     */
+        /* ========================================================= */
+        .modal-overlay {
+            position: absolute;
+            top: 0; left: 0; right: 0; bottom: 0;
+            background: rgba(2, 6, 12, 0.92);
+            backdrop-filter: blur(14px);
+            z-index: 200;
+            display: none;
+            flex-direction: column;
+            padding: 16px;
+            overflow-y: auto;
+            border: 1px solid #00f0ff;
+            box-shadow: 0 0 40px rgba(0, 240, 255, 0.3);
+            animation: fadeIn 0.25s ease-out;
+        }
+
+        @keyframes fadeIn {
+            from { opacity: 0; transform: scale(0.97); }
+            to { opacity: 1; transform: scale(1.0); }
+        }
+
+        .modal-header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            border-bottom: 1px solid rgba(0, 240, 255, 0.3);
+            padding-bottom: 10px;
+            margin-bottom: 12px;
+        }
+
+        .modal-title {
+            font-size: 13px;
+            letter-spacing: 2px;
+            font-weight: 700;
+            color: #ffffff;
+            text-shadow: 0 0 10px rgba(0, 240, 255, 0.8);
+        }
+
+        .form-group {
+            margin-bottom: 12px;
+            display: flex;
+            flex-direction: column;
+            gap: 4px;
+        }
+
+        .form-label {
+            font-size: 10px;
+            letter-spacing: 1.5px;
+            text-transform: uppercase;
+            color: #00f0ff;
+            opacity: 0.9;
+        }
+
+        .form-input, .form-select {
+            width: 100%;
+            height: 32px;
+            background: rgba(0, 25, 45, 0.7);
+            border: 1px solid rgba(0, 240, 255, 0.35);
+            border-radius: 4px;
+            padding: 0 10px;
+            color: #ffffff;
+            font-size: 12px;
+            outline: none;
+            transition: all 0.2s;
+        }
+
+        .form-input:focus, .form-select:focus {
+            border-color: #00f0ff;
+            box-shadow: 0 0 10px rgba(0, 240, 255, 0.4);
+            background: rgba(0, 35, 60, 0.9);
+        }
+
+        .form-select option {
+            background: #03101d;
+            color: #ffffff;
+        }
+
+        .input-row {
+            display: flex;
+            gap: 6px;
+        }
+
+        .section-divider {
+            font-size: 10.5px;
+            letter-spacing: 2px;
+            text-transform: uppercase;
+            color: #ffe259;
+            border-bottom: 1px dashed rgba(255, 226, 89, 0.3);
+            padding-bottom: 4px;
+            margin: 10px 0 8px 0;
+            text-shadow: 0 0 8px rgba(255, 226, 89, 0.5);
+        }
+
+        .modal-status {
+            min-height: 20px;
+            font-size: 11px;
+            letter-spacing: 0.5px;
+            color: #38ffff;
+            text-align: center;
+            margin: 6px 0;
+        }
+
+        .modal-actions {
+            display: flex;
+            gap: 8px;
+            justify-content: flex-end;
+            margin-top: auto;
+            padding-top: 10px;
+            border-top: 1px solid rgba(0, 240, 255, 0.2);
+        }
+    </style>
+</head>
+<body>
+
+    <!-- Верхняя панель -->
+    <div class="titlebar">
+        <div class="titlebar-left">
+            <div class="status-dot" id="statusDot"></div>
+            <span class="title-text">F.R.I.D.A.Y. // STARK AI HUD</span>
+        </div>
+        <div class="titlebar-right">
+            <button class="win-btn" onclick="openSettingsModal()" title="Настройки API нейросетей">⚙</button>
+            <button class="win-btn" onclick="minimizeWindow()" title="Свернуть">_</button>
+            <button class="win-btn close" onclick="closeWindow()" title="Закрыть">✕</button>
+        </div>
+    </div>
+
+    <!-- Уголки HUD -->
+    <div class="corner tl"></div>
+    <div class="corner tr"></div>
+    <div class="corner bl"></div>
+    <div class="corner br"></div>
+
+    <!-- Центральная сфера Джарвиса -->
+    <div class="sphere-container" onclick="triggerWake()" title="Нажмите для активации / перебивания">
+        <div class="state-banner">
+            <div class="state-tag" id="stateTag">SYSTEM STANDBY</div>
+            <div class="state-title" id="stateTitle">Скажите «Пятница»</div>
+        </div>
+        <canvas id="sphereCanvas"></canvas>
+    </div>
+
+    <!-- Нижняя панель диалога и ввода -->
+    <div class="bottom-panel">
+        <div class="dialog-box" id="dialogBox">
+            <div class="msg-item sys">
+                <div class="msg-meta">
+                    <span class="author-sys">СИСТЕМА</span>
+                    <span class="msg-time">ONLINE</span>
+                </div>
+                <div class="msg-bubble">Инициализация завершена. Диалог доступен голосом и текстом.</div>
+            </div>
+        </div>
+
+        <div class="controls-row">
+            <div class="text-input-wrap">
+                <input type="text" id="textInput" class="text-input" placeholder="Введите команду или вопрос..." onkeydown="handleKey(event)">
+            </div>
+            <button class="action-btn" onclick="sendInputText()">
+                <span>ВВОД</span>
+            </button>
+            <button class="action-btn danger" onclick="stopSpeechBtn()" title="Прервать речь ассистента">
+                <span>СТОП</span>
+            </button>
+        </div>
+    </div>
+
+    <!-- ========================================================= -->
+    <!-- МОДАЛЬНОЕ ОКНО НАСТРОЕК API НЕЙРОСЕТЕЙ                     -->
+    <!-- ========================================================= -->
+    <div class="modal-overlay" id="settingsModal">
+        <div class="modal-header">
+            <span class="modal-title">⚙ НАСТРОЙКИ НЕЙРОСЕТЕЙ & API</span>
+            <button class="win-btn close" onclick="closeSettingsModal()">✕</button>
+        </div>
+
+        <div class="form-group">
+            <label class="form-label">Активный источник интеллекта (AI Provider):</label>
+            <select id="cfgProvider" class="form-select">
+                <option value="auto">🔄 Автоматический (Gemini -> OpenRouter -> Ollama)</option>
+                <option value="gemini">⚡ Google Gemini (Облако, быстро)</option>
+                <option value="openrouter">🌐 OpenRouter (Llama 3.3 / DeepSeek)</option>
+                <option value="ollama">💻 Локальная Ollama (Диск E:, Оффлайн)</option>
+            </select>
+        </div>
+
+        <!-- Секция Google Gemini -->
+        <div class="section-divider">1. GOOGLE GEMINI API</div>
+        <div class="form-group">
+            <label class="form-label">Gemini API Key:</label>
+            <div class="input-row">
+                <input type="password" id="cfgGeminiKey" class="form-input" placeholder="Введите ключ AI Studio...">
+                <button class="action-btn" onclick="togglePassVisibility('cfgGeminiKey')">👁</button>
+            </div>
+        </div>
+        <div class="form-group">
+            <label class="form-label">Модель Gemini:</label>
+            <select id="cfgGeminiModel" class="form-select">
+                <option value="gemini-3.5-flash-lite">gemini-3.5-flash-lite (Сверхбыстрая, рекомендуемая)</option>
+                <option value="gemini-4-hydrogen">gemini-4-hydrogen (Продвинутая)</option>
+                <option value="gemini-3.8-flash">gemini-3.8-flash</option>
+            </select>
+        </div>
+
+        <!-- Секция OpenRouter -->
+        <div class="section-divider">2. OPENROUTER API</div>
+        <div class="form-group">
+            <label class="form-label">OpenRouter API Key (sk-or-v1-...):</label>
+            <div class="input-row">
+                <input type="password" id="cfgOpenRouterKey" class="form-input" placeholder="sk-or-v1-...">
+                <button class="action-btn" onclick="togglePassVisibility('cfgOpenRouterKey')">👁</button>
+            </div>
+        </div>
+        <div class="form-group">
+            <label class="form-label">Модель OpenRouter:</label>
+            <input type="text" id="cfgOpenRouterModel" class="form-input" placeholder="meta-llama/llama-3.3-70b-instruct" value="meta-llama/llama-3.3-70b-instruct">
+        </div>
+
+        <!-- Секция Ollama -->
+        <div class="section-divider">3. ЛОКАЛЬНАЯ OLLAMA (ДИСК E:)</div>
+        <div class="form-group">
+            <label class="form-label">URL сервера Ollama:</label>
+            <input type="text" id="cfgOllamaUrl" class="form-input" value="http://localhost:11434/v1">
+        </div>
+        <div class="form-group">
+            <label class="form-label">Модель Ollama (для RTX 3050 4GB):</label>
+            <input type="text" id="cfgOllamaModel" class="form-input" value="qwen2.5:3b">
+        </div>
+
+        <!-- Секция Голос и Микрофон -->
+        <div class="section-divider">4. ГОЛОС И МИКРОФОН</div>
+        <div class="form-group">
+            <label class="form-label">Профиль голоса:</label>
+            <select id="cfgVoiceProfile" class="form-select">
+                <option value="jarvis">🤖 Д.Ж.А.Р.В.И.С. (Мужской баритон + AI-эффект)</option>
+                <option value="pavel">🎙 Мужской голос (Pavel, чистый)</option>
+                <option value="default">🔊 Стандартный голос Windows (Irina)</option>
+            </select>
+        </div>
+        <div class="form-group">
+            <label class="form-label">Микрофон:</label>
+            <select id="cfgMicIndex" class="form-select">
+                <option value="1">Системный микрофон (#1)</option>
+            </select>
+        </div>
+        <div class="form-group">
+            <label class="form-label">Скорость речи (слов/мин): <span id="cfgSpeechRateVal">185</span></label>
+            <input type="range" id="cfgSpeechRate" min="120" max="260" step="5" value="185" oninput="document.getElementById('cfgSpeechRateVal').textContent = this.value" style="width:100%;">
+        </div>
+        <div class="form-group" style="display:flex;align-items:center;gap:8px;">
+            <input type="checkbox" id="cfgVoiceResponses" checked>
+            <label class="form-label" for="cfgVoiceResponses" style="margin:0;cursor:pointer;">Озвучивать ответы голосом</label>
+        </div>
+
+        <div class="modal-status" id="cfgStatus"></div>
+
+        <div class="modal-actions">
+            <button class="action-btn" onclick="testConnection()">
+                <span>ТЕСТ СВЯЗИ</span>
+            </button>
+            <button class="action-btn success" onclick="saveSettingsFromUI()">
+                <span>СОХРАНИТЬ</span>
+            </button>
+            <button class="action-btn danger" onclick="closeSettingsModal()">
+                <span>ЗАКРЫТЬ</span>
+            </button>
+        </div>
+    </div>
+
+    <script>
+        // ===================================================================
+        // СОСТОЯНИЯ АССИСТЕНТА
+        // ===================================================================
+        let currentState = 'idle';
+        let voiceWaveLevel = 0.0;
+
+        const stateTag = document.getElementById('stateTag');
+        const stateTitle = document.getElementById('stateTitle');
+        const statusDot = document.getElementById('statusDot');
+        const dialogAuthor = document.getElementById('dialogAuthor');
+        const dialogText = document.getElementById('dialogText');
+        const textInput = document.getElementById('textInput');
+        const settingsModal = document.getElementById('settingsModal');
+        const cfgStatus = document.getElementById('cfgStatus');
+
+        // ===================================================================
+        // 3D СФЕРА ДЖАРВИСА (HTML5 CANVAS)
+        // ===================================================================
+        const canvas = document.getElementById('sphereCanvas');
+        const ctx = canvas.getContext('2d');
+
+        function resizeCanvas() {
+            canvas.width = canvas.parentElement.clientWidth;
+            canvas.height = canvas.parentElement.clientHeight;
+        }
+        window.addEventListener('resize', resizeCanvas);
+        resizeCanvas();
+
+        const POINTS_COUNT = 240;
+        const spherePoints = [];
+        const baseRadius = 92;
+
+        for (let i = 0; i < POINTS_COUNT; i++) {
+            const phi = Math.acos(1 - 2 * (i + 0.5) / POINTS_COUNT);
+            const theta = Math.PI * (1 + Math.sqrt(5)) * i;
+            spherePoints.push({
+                x: Math.sin(phi) * Math.cos(theta),
+                y: Math.sin(phi) * Math.sin(theta),
+                z: Math.cos(phi),
+                baseX: Math.sin(phi) * Math.cos(theta),
+                baseY: Math.sin(phi) * Math.sin(theta),
+                baseZ: Math.cos(phi)
+            });
+        }
+
+        let rotX = 0;
+        let rotY = 0;
+        let rotZ = 0;
+        let pulseTime = 0;
+
+        function renderSphere() {
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+            const cx = canvas.width / 2;
+            const cy = canvas.height / 2;
+
+            let speedMult = 1.0;
+            let primaryColor = '#00f0ff';
+            let glowColor = 'rgba(0, 240, 255, 0.4)';
+            let coreColor = 'rgba(0, 240, 255, 0.8)';
+
+            if (currentState === 'listening') {
+                speedMult = 2.0;
+                primaryColor = '#38ffff';
+                glowColor = 'rgba(56, 255, 255, 0.7)';
+                coreColor = 'rgba(100, 255, 255, 0.95)';
+            } else if (currentState === 'thinking') {
+                speedMult = 3.2;
+                primaryColor = '#ffe259';
+                glowColor = 'rgba(255, 180, 0, 0.6)';
+                coreColor = 'rgba(255, 220, 100, 0.9)';
+            } else if (currentState === 'speaking') {
+                speedMult = 1.6;
+                primaryColor = '#00f0ff';
+                glowColor = 'rgba(0, 240, 255, 0.8)';
+                coreColor = 'rgba(255, 255, 255, 0.95)';
+            }
+
+            rotY += 0.009 * speedMult;
+            rotX += 0.005 * speedMult;
+            rotZ += 0.003 * speedMult;
+            pulseTime += 0.04 * speedMult;
+
+            const pulse = (currentState === 'speaking' || currentState === 'listening')
+                ? Math.sin(pulseTime * 2.5) * 14 + Math.sin(pulseTime * 5) * 8
+                : Math.sin(pulseTime) * 6;
+
+            const radius = baseRadius + pulse;
+
+            // Ядро
+            const coreGradient = ctx.createRadialGradient(cx, cy, 5, cx, cy, radius * 0.45);
+            coreGradient.addColorStop(0, '#ffffff');
+            coreGradient.addColorStop(0.3, coreColor);
+            coreGradient.addColorStop(0.7, glowColor);
+            coreGradient.addColorStop(1, 'transparent');
+
+            ctx.fillStyle = coreGradient;
+            ctx.beginPath();
+            ctx.arc(cx, cy, radius * 0.45, 0, Math.PI * 2);
+            ctx.fill();
+
+            // Кольца реактора
+            drawReactorRing(cx, cy, radius * 0.75, rotY * 1.5, rotX * 0.8, primaryColor, 2, [12, 10, 3, 10]);
+            drawReactorRing(cx, cy, radius * 1.05, -rotX * 1.2, rotZ * 1.1, primaryColor, 1.5, [40, 8, 8, 8]);
+            drawReactorRing(cx, cy, radius * 1.35, rotZ * 0.9, rotY * 0.7, primaryColor, 1.2, [8, 14, 25, 14]);
+
+            // Точки 3D сферы
+            const sinY = Math.sin(rotY);
+            const cosY = Math.cos(rotY);
+            const sinX = Math.sin(rotX);
+            const cosX = Math.cos(rotX);
+
+            const projectedPoints = [];
+
+            for (let pt of spherePoints) {
+                let x1 = pt.baseX * cosY - pt.baseZ * sinY;
+                let z1 = pt.baseZ * cosY + pt.baseX * sinY;
+                let y1 = pt.baseY * cosX - z1 * sinX;
+                let z2 = z1 * cosX + pt.baseY * sinX;
+
+                const fov = 350;
+                const scale = fov / (fov + z2 * radius);
+                const screenX = cx + x1 * radius * scale;
+                const screenY = cy + y1 * radius * scale;
+                const alpha = Math.max(0.15, Math.min(1.0, (z2 + 1.2) / 2.2));
+
+                projectedPoints.push({ x: screenX, y: screenY, z: z2, alpha: alpha, scale: scale });
+            }
+
+            projectedPoints.sort((a, b) => a.z - b.z);
+
+            for (let p of projectedPoints) {
+                ctx.fillStyle = primaryColor;
+                ctx.globalAlpha = p.alpha;
+                ctx.shadowBlur = p.scale * 8;
+                ctx.shadowColor = primaryColor;
+
+                ctx.beginPath();
+                ctx.arc(p.x, p.y, Math.max(1, p.scale * 2.2), 0, Math.PI * 2);
+                ctx.fill();
+            }
+
+            ctx.globalAlpha = 1.0;
+            ctx.shadowBlur = 0;
+
+            requestAnimationFrame(renderSphere);
+        }
+
+        function drawReactorRing(cx, cy, r, angle1, angle2, color, lineWidth, dashPattern) {
+            ctx.save();
+            ctx.translate(cx, cy);
+            ctx.rotate(angle1);
+
+            ctx.beginPath();
+            ctx.ellipse(0, 0, r, r * Math.abs(Math.cos(angle2) * 0.8 + 0.2), 0, 0, Math.PI * 2);
+            ctx.strokeStyle = color;
+            ctx.lineWidth = lineWidth;
+            ctx.setLineDash(dashPattern || []);
+            ctx.shadowBlur = 10;
+            ctx.shadowColor = color;
+            ctx.globalAlpha = 0.7;
+            ctx.stroke();
+
+            ctx.restore();
+        }
+
+        renderSphere();
+
+        // ===================================================================
+        // ОБНОВЛЕНИЕ СОСТОЯНИЯ И ДИАЛОГА (ЕДИНАЯ ЛЕНТА ТЕКСТ + ГОЛОС)
+        // ===================================================================
+        function escapeHtml(str) {
+            if (!str) return '';
+            return String(str)
+                .replace(/&/g, '&amp;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;')
+                .replace(/"/g, '&quot;')
+                .replace(/'/g, '&#039;');
+        }
+
+        window.appendMessage = function(author, message, timeStr) {
+            if (!message) return;
+            const now = timeStr || new Date().toLocaleTimeString([], {hour: '2-digit', minute:'2-digit', second:'2-digit'});
+            
+            let authorClass = 'author-sys';
+            let itemClass = 'sys';
+            const authLower = (author || '').toLowerCase();
+
+            if (authLower.includes('вы') || authLower.includes('user')) {
+                authorClass = 'author-user';
+                itemClass = 'user';
+            } else if (authLower.includes('пятниц') || authLower.includes('friday') || authLower.includes('ai')) {
+                authorClass = 'author-bot';
+                itemClass = 'bot';
+            }
+
+            const item = document.createElement('div');
+            item.className = 'msg-item ' + itemClass;
+            item.innerHTML = `
+                <div class="msg-meta">
+                    <span class="${authorClass}">${escapeHtml(author)}</span>
+                    <span class="msg-time">${escapeHtml(now)}</span>
+                </div>
+                <div class="msg-bubble">${escapeHtml(message)}</div>
+            `;
+            dialogBox.appendChild(item);
+
+            // Ограничиваем количество сообщений на экране (последние 40)
+            while (dialogBox.children.length > 40) {
+                dialogBox.removeChild(dialogBox.firstChild);
+            }
+
+            // Плавный скролл вниз к последней реплике
+            dialogBox.scrollTop = dialogBox.scrollHeight;
+        };
+
+        window.setDialog = function(author, message, timeStr) {
+            window.appendMessage(author, message, timeStr);
+        };
+
+        window.updateAssistantState = function(state, text) {
+            currentState = state;
+
+            if (state === 'idle') {
+                stateTag.textContent = 'SYSTEM STANDBY';
+                stateTitle.textContent = text || 'Скажите «Пятница»';
+                stateTitle.style.color = '#ffffff';
+                statusDot.style.background = '#00f0ff';
+                statusDot.style.boxShadow = '0 0 10px #00f0ff';
+            } else if (state === 'listening') {
+                stateTag.textContent = 'MICROPHONE ACTIVE';
+                stateTitle.textContent = text || 'Слушаю вас...';
+                stateTitle.style.color = '#38ffff';
+                statusDot.style.background = '#38ffff';
+                statusDot.style.boxShadow = '0 0 16px #38ffff';
+            } else if (state === 'thinking') {
+                stateTag.textContent = 'AI PROCESSING';
+                stateTitle.textContent = text || 'Обработка команды...';
+                stateTitle.style.color = '#ffe259';
+                statusDot.style.background = '#ffe259';
+                statusDot.style.boxShadow = '0 0 16px #ffe259';
+            } else if (state === 'speaking') {
+                stateTag.textContent = 'FRIDAY SPEAKING';
+                stateTitle.textContent = 'Ответ ассистента';
+                stateTitle.style.color = '#ffffff';
+                statusDot.style.background = '#00f0ff';
+            }
+        };
+
+        function loadInitialDialogHistory() {
+            if (window.pywebview && window.pywebview.api && window.pywebview.api.get_dialog_history) {
+                window.pywebview.api.get_dialog_history().then(history => {
+                    if (Array.isArray(history) && history.length > 0) {
+                        dialogBox.innerHTML = '';
+                        history.forEach(item => {
+                            const role = item.role === 'user' ? 'ВЫ' : 'ПЯТНИЦА ⚡';
+                            window.appendMessage(role, item.content, item.timestamp);
+                        });
+                    }
+                }).catch(e => console.log('History load:', e));
+            }
+        }
+
+        window.addEventListener('pywebviewready', loadInitialDialogHistory);
+        setTimeout(loadInitialDialogHistory, 600);
+
+        // ===================================================================
+        // УПРАВЛЕНИЕ НАСТРОЙКАМИ API (MODAL)
+        // ===================================================================
+        function openSettingsModal() {
+            settingsModal.style.display = 'flex';
+            cfgStatus.textContent = 'Загрузка текущих настроек...';
+
+            if (window.pywebview && window.pywebview.api) {
+                const loadDevices = window.pywebview.api.get_audio_devices
+                    ? window.pywebview.api.get_audio_devices()
+                    : Promise.resolve({ microphones: [] });
+
+                Promise.all([loadDevices, window.pywebview.api.get_settings()]).then(([devices, data]) => {
+                    const micSelect = document.getElementById('cfgMicIndex');
+                    if (devices && Array.isArray(devices.microphones) && devices.microphones.length > 0) {
+                        micSelect.innerHTML = '';
+                        devices.microphones.forEach(m => {
+                            const opt = document.createElement('option');
+                            opt.value = String(m.index);
+                            opt.textContent = `#${m.index}: ${m.name}`;
+                            micSelect.appendChild(opt);
+                        });
+                    }
+                    if (data) {
+                        document.getElementById('cfgProvider').value = data.ai_provider || 'auto';
+                        document.getElementById('cfgGeminiKey').value = data.gemini_api_key || '';
+                        document.getElementById('cfgGeminiModel').value = data.gemini_model || 'gemini-3.5-flash-lite';
+                        document.getElementById('cfgOpenRouterKey').value = data.openrouter_api_key || '';
+                        document.getElementById('cfgOpenRouterModel').value = data.openrouter_model || 'meta-llama/llama-3.3-70b-instruct';
+                        document.getElementById('cfgOllamaUrl').value = data.ollama_url || 'http://localhost:11434/v1';
+                        document.getElementById('cfgOllamaModel').value = data.ollama_model || 'qwen2.5:3b';
+                        if (data.microphone_index !== undefined && data.microphone_index !== null) {
+                            micSelect.value = String(data.microphone_index);
+                        }
+                        document.getElementById('cfgVoiceProfile').value = data.voice_profile || 'jarvis';
+                        const rate = data.speech_rate || 185;
+                        document.getElementById('cfgSpeechRate').value = rate;
+                        document.getElementById('cfgSpeechRateVal').textContent = rate;
+                        document.getElementById('cfgVoiceResponses').checked = data.voice_responses !== false;
+                        cfgStatus.textContent = 'Готово к редактированию.';
+                    }
+                }).catch(err => {
+                    cfgStatus.textContent = 'Ошибка загрузки: ' + err;
+                });
+            }
+        }
+
+        function closeSettingsModal() {
+            settingsModal.style.display = 'none';
+        }
+
+        function togglePassVisibility(id) {
+            const input = document.getElementById(id);
+            input.type = input.type === 'password' ? 'text' : 'password';
+        }
+
+        function saveSettingsFromUI() {
+            cfgStatus.textContent = 'Сохранение настроек...';
+            const payload = {
+                ai_provider: document.getElementById('cfgProvider').value,
+                gemini_api_key: document.getElementById('cfgGeminiKey').value.trim(),
+                gemini_model: document.getElementById('cfgGeminiModel').value,
+                openrouter_api_key: document.getElementById('cfgOpenRouterKey').value.trim(),
+                openrouter_model: document.getElementById('cfgOpenRouterModel').value.trim(),
+                ollama_url: document.getElementById('cfgOllamaUrl').value.trim(),
+                ollama_model: document.getElementById('cfgOllamaModel').value.trim(),
+                microphone_index: parseInt(document.getElementById('cfgMicIndex').value, 10),
+                voice_profile: document.getElementById('cfgVoiceProfile').value,
+                speech_rate: parseInt(document.getElementById('cfgSpeechRate').value, 10),
+                voice_responses: document.getElementById('cfgVoiceResponses').checked,
+            };
+
+            if (window.pywebview && window.pywebview.api) {
+                window.pywebview.api.save_api_settings(payload).then(res => {
+                    if (res && res.success) {
+                        cfgStatus.style.color = '#00ffaa';
+                        cfgStatus.textContent = '✓ Настройки успешно сохранены!';
+                        setTimeout(() => { closeSettingsModal(); }, 1200);
+                    } else {
+                        cfgStatus.style.color = '#ff3c5a';
+                        cfgStatus.textContent = 'Ошибка: ' + (res ? res.error : 'Неизвестно');
+                    }
+                }).catch(err => {
+                    cfgStatus.style.color = '#ff3c5a';
+                    cfgStatus.textContent = 'Ошибка: ' + err;
+                });
+            }
+        }
+
+        function testConnection() {
+            cfgStatus.style.color = '#ffe259';
+            cfgStatus.textContent = 'Проверка связи с нейросетью...';
+            if (window.pywebview && window.pywebview.api) {
+                window.pywebview.api.test_api_connection().then(res => {
+                    if (res && res.success) {
+                        cfgStatus.style.color = '#00ffaa';
+                        cfgStatus.textContent = '✓ Связь установлена! ' + res.message;
+                    } else {
+                        cfgStatus.style.color = '#ff3c5a';
+                        cfgStatus.textContent = '✗ ' + (res ? res.error : 'Ошибка проверки');
+                    }
+                }).catch(err => {
+                    cfgStatus.style.color = '#ff3c5a';
+                    cfgStatus.textContent = 'Ошибка: ' + err;
+                });
+            }
+        }
+
+        // ===================================================================
+        // ВЗАИМОДЕЙСТВИЕ С PYTHON (PYWEBVIEW API)
+        // ===================================================================
+        function triggerWake() {
+            if (window.pywebview && window.pywebview.api) {
+                window.pywebview.api.on_sphere_clicked();
+            }
+        }
+
+        function stopSpeechBtn() {
+            if (window.pywebview && window.pywebview.api) {
+                window.pywebview.api.stop_speech();
+            }
+        }
+
+        function sendInputText() {
+            const val = textInput.value.trim();
+            if (!val) return;
+            textInput.value = '';
+            appendMessage('ВЫ ⌨', val);
+            updateAssistantState('thinking', 'Пятница думает...');
+            if (window.pywebview && window.pywebview.api) {
+                window.pywebview.api.send_text(val);
+            }
+        }
+
+        function handleKey(e) {
+            if (e.key === 'Enter') {
+                e.preventDefault();
+                sendInputText();
+            }
+        }
+
+        function minimizeWindow() {
+            if (window.pywebview && window.pywebview.api) {
+                window.pywebview.api.minimize();
+            }
+        }
+
+        function closeWindow() {
+            if (window.pywebview && window.pywebview.api) {
+                window.pywebview.api.close();
+            }
+        }
+    </script>
+</body>
+</html>

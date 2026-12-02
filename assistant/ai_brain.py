@@ -1,0 +1,157 @@
+import json
+import os
+
+from config import load_settings
+from assistant.memory import memory_manager
+from assistant.tools import OPENAI_TOOLS_SCHEMA, TOOL_DISPATCHER
+
+SYSTEM_PROMPT = """Ты — Пятница (Friday), персональный голосовой ассистент пользователя на компьютере Windows.
+Твоя цель — мгновенно и точно помогать пользователю: выполнять команды управления компьютером и отвечать на любые вопросы.
+Характер: умная, тактичная, лаконичная, слегка ироничная помощница (как Пятница Тони Старка).
+
+ВАЖНЫЕ ПРАВИЛА:
+1. Твои ответы произносятся вслух голосовым движком (TTS). Отвечай максимально кратко, живо и естественно (1-2 предложения).
+2. НЕ используй markdown-разметку (*, #, `, _), смайлики и списки — только чистый текст для озвучивания.
+3. Если запрос пользователя подразумевает действие на компьютере (открыть программу, закрыть, найти файл, погода, убавить звук, скриншот, таймер, статус ПК и т.д.) — ОБЯЗАТЕЛЬНО вызывай соответствующий инструмент (tool).
+"""
+
+
+class UniversalAIBrain:
+    """Универсальный мозг ассистента с поддержкой Gemini, OpenRouter и Ollama."""
+
+    def __init__(self):
+        self.max_history = 10
+
+    def _get_system_prompt(self) -> str:
+        return SYSTEM_PROMPT + memory_manager.get_system_prompt_context()
+
+    def _build_openai_messages(self, user_text: str) -> list:
+        """Собирает системный промпт с долгосрочной памятью + скользящую краткосрочную историю."""
+        messages = [{"role": "system", "content": self._get_system_prompt()}]
+        recent_history = memory_manager.get_short_term_history()
+        for turn in recent_history[-(self.max_history * 2):]:
+            r = turn.get("role")
+            c = turn.get("content")
+            if r in ["user", "assistant"] and c:
+                messages.append({"role": r, "content": c})
+
+        messages.append({"role": "user", "content": user_text})
+        return messages
+
+    def _execute_openai_tool_calls(self, tool_calls):
+        results = []
+        for tc in tool_calls:
+            fn_name = tc.function.name
+            try:
+                fn_args = json.loads(tc.function.arguments or "{}")
+            except Exception:
+                fn_args = {}
+            dispatcher = TOOL_DISPATCHER.get(fn_name)
+            if dispatcher:
+                res = dispatcher(fn_args)
+            else:
+                res = f"Функция {fn_name} не найдена."
+            results.append({"tool_call_id": tc.id, "name": fn_name, "content": str(res)})
+        return results
+
+    def _process_openai_compatible(self, client, model: str, user_text: str, max_tokens: int, save_history: bool):
+        messages = self._build_openai_messages(user_text)
+        resp = client.chat.completions.create(
+            model=model,
+            messages=messages,
+            tools=OPENAI_TOOLS_SCHEMA,
+            tool_choice="auto",
+            temperature=0.7,
+            max_tokens=max_tokens,
+        )
+        msg = resp.choices[0].message
+
+        if msg.tool_calls:
+            messages.append(msg)
+            tool_results = self._execute_openai_tool_calls(msg.tool_calls)
+            for tr in tool_results:
+                messages.append({
+                    "role": "tool",
+                    "tool_call_id": tr["tool_call_id"],
+                    "content": tr["content"],
+                })
+            followup = client.chat.completions.create(
+                model=model,
+                messages=messages,
+                max_tokens=max_tokens,
+            )
+            final_text = (followup.choices[0].message.content or "").strip()
+        else:
+            final_text = (msg.content or "").strip()
+
+        clean_text = final_text.replace("*", "").replace("#", "").replace("`", "")
+        if save_history:
+            memory_manager.add_message("user", user_text)
+            memory_manager.add_message("assistant", clean_text)
+        return clean_text
+
+    def _process_with_gemini(self, user_text: str, settings: dict, save_history: bool = True):
+        from assistant.gemini_ai import gemini_brain
+        if gemini_brain.is_available():
+            return gemini_brain.process(user_text, save_history=save_history)
+        return None
+
+    def _process_with_openrouter(self, user_text: str, settings: dict, save_history: bool = True):
+        api_key = settings.get("openrouter_api_key") or os.environ.get("OPENROUTER_API_KEY", "")
+        if not api_key:
+            return None
+
+        from openai import OpenAI
+        model = settings.get("openrouter_model", "meta-llama/llama-3.3-70b-instruct")
+        client = OpenAI(
+            base_url="https://openrouter.ai/api/v1",
+            api_key=api_key,
+            default_headers={
+                "HTTP-Referer": "https://github.com/friday-assistant",
+                "X-Title": "Friday Voice Assistant",
+            },
+        )
+        try:
+            return self._process_openai_compatible(client, model, user_text, max_tokens=250, save_history=save_history)
+        except Exception as e:
+            print(f"⚠️ Ошибка OpenRouter: {e}")
+            return None
+
+    def _process_with_ollama(self, user_text: str, settings: dict, save_history: bool = True):
+        from openai import OpenAI
+        url = settings.get("ollama_url", "http://localhost:11434/v1")
+        model = settings.get("ollama_model", "qwen2.5:3b")
+        client = OpenAI(base_url=url, api_key="ollama", timeout=60.0)
+        try:
+            return self._process_openai_compatible(client, model, user_text, max_tokens=200, save_history=save_history)
+        except Exception as e:
+            print(f"⚠️ Ошибка Ollama (проверьте, запущена ли программа Ollama): {e}")
+            return None
+
+    def process(self, user_text: str, save_history: bool = True) -> str:
+        """Главная точка входа обработки запроса с поддержкой авто-выбора и fallback."""
+        settings = load_settings()
+        provider = settings.get("ai_provider", "auto").lower()
+
+        if provider == "gemini":
+            res = self._process_with_gemini(user_text, settings, save_history=save_history)
+            if res:
+                return res
+        elif provider == "openrouter":
+            res = self._process_with_openrouter(user_text, settings, save_history=save_history)
+            if res:
+                return res
+        elif provider == "ollama":
+            res = self._process_with_ollama(user_text, settings, save_history=save_history)
+            if res:
+                return res
+
+        for fn in (self._process_with_gemini, self._process_with_openrouter, self._process_with_ollama):
+            res = fn(user_text, settings, save_history=save_history)
+            if res:
+                return res
+
+        return None
+
+
+ai_brain = UniversalAIBrain()

@@ -1,0 +1,11 @@
+SpeechRecognition
+PyAudio
+pyttsx3
+requests
+psutil
+Pillow
+pyinstaller
+google-genai
+pywebview
+openai
+pystray
