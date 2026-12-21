@@ -19,6 +19,18 @@ recognizer.phrase_threshold = 0.3
 listen_abort_event = threading.Event()
 
 
+_last_audio_error = None
+
+
+def report_audio_error(message):
+    """Пишет ошибку микрофона один раз, а не каждую секунду, пока она не исчезнет."""
+    global _last_audio_error
+    if message != _last_audio_error:
+        _last_audio_error = message
+        if message:
+            print(message)
+
+
 def abort_listening():
     """Сигнал для немедленного выхода из listen() без задержек."""
     listen_abort_event.set()
@@ -77,14 +89,15 @@ def listen(timeout=None, phrase_time_limit=None):
     try:
         microphone = sr.Microphone(device_index=microphone_index)
     except Exception as e:
-        print(f"⚠️ Ошибка инициализации микрофона #{microphone_index}: {e}, использую системный по умолчанию.")
+        report_audio_error(f"⚠️ Ошибка инициализации микрофона #{microphone_index}: {e}, использую системный по умолчанию.")
         try:
             microphone = sr.Microphone()
         except Exception as error:
-            print("Микрофон недоступен:", error)
+            report_audio_error(f"Микрофон недоступен: {error}")
             listen_abort_event.wait(1)
             return ""
 
+    report_audio_error(None)
     try:
         with microphone as source:
             # Быстрая адаптация к фоновому шуму (только если ассистент не говорит прямо сейчас)
@@ -178,7 +191,7 @@ def listen(timeout=None, phrase_time_limit=None):
     except sr.WaitTimeoutError:
         return ""
     except Exception as e:
-        print("⚠️ Ошибка захвата звука:", e)
+        report_audio_error(f"⚠️ Ошибка захвата звука: {e}")
         listen_abort_event.wait(1)
         return ""
 

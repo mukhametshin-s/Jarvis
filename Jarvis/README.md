@@ -33,19 +33,21 @@
 
 ## Установка в Windows 10/11
 
-Распакуйте архив в доступную для записи папку, откройте её в PowerShell. Установите Python 3.11+ x64 с Python Launcher (проверено на Python 3.13), для окна нужен Microsoft Edge WebView2 Runtime.
+**Готовая программа.** Скачайте `Jarvis-Setup-x64.exe` из [последнего релиза](https://github.com/mukhametshin-s/Jarvis/releases/latest) и запустите. Python не нужен, права администратора не нужны, Microsoft Edge WebView2 Runtime установщик добавит сам при необходимости.
+
+**Из исходников.** Установите Python 3.11 x64 с Python Launcher и Microsoft Edge WebView2 Runtime. Распакуйте исходники в доступную для записи папку, откройте её в PowerShell:
 
 ```powershell
-python -m venv .venv
+py -3.11 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
 .\.venv\Scripts\python.exe -m unittest discover -s tests
 ```
 
-При первом запуске файл настроек создаётся автоматически. В окне выберите микрофон и слово активации. Скажите «Пятница, сколько времени?» или введите «время». Распознавание голоса через Google требует интернета. Для режима без ИИ установите `ai_enabled` в `false`. Режим `auto` перебирает Gemini, OpenRouter и Ollama; чтобы не передавать запрос другим провайдерам, выберите конкретный. Выключение и перезагрузка требуют отдельного подтверждения. Для сборки EXE используйте `.\.venv\Scripts\pyinstaller.exe Friday.spec`.
+При первом запуске файл настроек создаётся автоматически. В окне выберите микрофон и слово активации. Скажите «Пятница, сколько времени?» или введите «время». Распознавание голоса через Google требует интернета. Для режима без ИИ установите `ai_enabled` в `false`. Режим `auto` перебирает Gemini, OpenRouter и Ollama; чтобы не передавать запрос другим провайдерам, выберите конкретный. Выключение и перезагрузка требуют отдельного подтверждения. Для сборки установщика используйте `py -3.11 build_windows.py` (подробности в [WINDOWS.md](../WINDOWS.md)).
 
 ## Настройка Gemini API
 
-Впишите ваш API-ключ в файл [`config/settings.json`](config/settings.json):
+Проще всего вписать ключ в настройках HUD. Либо добавьте его в файл настроек: `config/settings.json` при запуске из исходников или `%APPDATA%\\Jarvis\\config\\settings.json` в установленной программе:
 ```json
 "gemini_api_key": "ВАШ_GEMINI_API_КЛЮЧ"
 ```

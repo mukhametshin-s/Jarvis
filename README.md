@@ -1,20 +1,17 @@
 # Jarvis / F.R.I.D.A.Y.
 
-`Jarvis/` — голосовой ассистент для Windows с HUD на pywebview и консольным режимом. В корне находится сайт на React, Vite и Tailwind. Для запуска ассистента Node.js не нужен.
+`Jarvis/` — голосовой ассистент для Windows с HUD на pywebview и консольным режимом. В корне находится сайт на React, Vite и Tailwind со ссылкой на установщик.
 
-## Запуск из исходников на Windows 10/11 x64
+## Установка (для пользователей)
 
-Распакуйте `Jarvis-fixed.zip` или откройте клон репозитория. Установите Python 3.11 x64 и Microsoft Edge WebView2 Runtime. В PowerShell из каталога с этим README выполните:
+1. Скачайте `Jarvis-Setup-x64.exe` из [последнего релиза](https://github.com/mukhametshin-s/Jarvis/releases/latest). Рядом лежит `Jarvis-Setup-x64.exe.sha256` для проверки: `Get-FileHash .\Jarvis-Setup-x64.exe`.
+2. Запустите файл. Права администратора не нужны, программа ставится в `%LOCALAPPDATA%\Programs\Jarvis`. Если Windows SmartScreen предупреждает о неизвестном издателе (цифровой подписи пока нет), нажмите «Подробнее» → «Выполнить в любом случае».
+3. Если в системе нет Microsoft Edge WebView2 Runtime, установщик скачает и поставит его сам. На Windows 11 и на обновлённой Windows 10 он уже есть.
+4. По желанию отметьте ярлык на рабочем столе и запуск вместе с Windows.
 
-```powershell
-cd Jarvis
-py -3.11 -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -r requirements.txt
-.\.venv\Scripts\python.exe -m unittest discover -s tests
-.\.venv\Scripts\python.exe app.py
-```
+Python, Node.js и Inno Setup для этого не нужны. Удаление: «Параметры → Приложения → Jarvis». Удалитель спросит, удалять ли настройки и ключи.
 
-Для консольного режима замените `app.py` на `main.py`. Сборка установщика и проверка на Windows описаны в [WINDOWS.md](WINDOWS.md).
+**Где хранятся данные.** Установленная версия держит настройки, ключи, историю, память и задачи в `%APPDATA%\Jarvis\config`, а журнал — в `%APPDATA%\Jarvis\jarvis.log`. Обновление и переустановка их не затрагивают. Не публикуйте эту папку: в ней могут быть ключи. При запуске из исходников данные лежат в `Jarvis/config/`.
 
 ## Команды и подключение
 
@@ -26,9 +23,25 @@ py -3.11 -m venv .venv
 - **Ollama**: запустите сервер, укажите адрес OpenAI API (обычно `http://localhost:11434/v1`) и имя установленной модели из `ollama list`.
 - **Авто**: Gemini → OpenRouter → Ollama до первого успешного ответа. При явном выборе сервис не меняется.
 
-«Тест связи» отправляет короткий запрос с текущими полями формы, без истории, памяти и инструментов. Он не сохраняет настройки. При успехе отображаются провайдер и модель. Для применения нажмите «Сохранить». Не публикуйте `Jarvis/config/`: там могут быть ключи, история, задачи и память.
+«Тест связи» отправляет короткий запрос с текущими полями формы, без истории, памяти и инструментов. Он не сохраняет настройки. При успехе отображаются провайдер и модель. Для применения нажмите «Сохранить».
 
-## Сайт и исходный ZIP
+Если Jarvis не запускается или закрывается, откройте `%APPDATA%\Jarvis\jarvis.log`: туда пишутся все ошибки.
+
+## Запуск из исходников (для разработчиков)
+
+Нужны Windows 10/11 x64, Python 3.11 x64 и Microsoft Edge WebView2 Runtime. В PowerShell из корня репозитория:
+
+```powershell
+cd Jarvis
+py -3.11 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe -m unittest discover -s tests
+.\.venv\Scripts\python.exe app.py
+```
+
+Для консольного режима замените `app.py` на `main.py`. Сборка установщика, релизы и проверка на Windows описаны в [WINDOWS.md](WINDOWS.md).
+
+## Сайт
 
 В корне проекта с Node.js 22.12+ выполните:
 
@@ -37,6 +50,4 @@ npm ci
 npm run dev
 ```
 
-Проверка и сборка: `npx tsc --noEmit`, затем `npm run build`. Просмотр сборки: `npm run preview`.
-
-Кнопка «Скачать ZIP» отдаёт `public/Jarvis-fixed.zip`. В архиве — исходники ассистента и сайта, тесты, документация и файлы сборки Windows. Настройки пользователей, окружения, кэши, EXE, результаты сборки и сам ZIP не включены. Vite копирует готовый архив в `dist/`, но не обновляет его содержимое. Проверить целостность можно командой `py -3.11 -m zipfile -t public/Jarvis-fixed.zip`.
+Проверка и сборка: `npx tsc --noEmit`, затем `npm run build`. Просмотр сборки: `npm run preview`. Кнопки «Скачать установщик» и «SHA-256» ведут на последний релиз GitHub, а ссылка на исходники — на архив ветки `main`, поэтому обновлять файлы на сайте вручную не нужно.
