@@ -557,11 +557,7 @@
         </div>
         <div class="form-group">
             <label class="form-label">Модель Gemini:</label>
-            <select id="cfgGeminiModel" class="form-select">
-                <option value="gemini-3.5-flash-lite">gemini-3.5-flash-lite (Сверхбыстрая, рекомендуемая)</option>
-                <option value="gemini-4-hydrogen">gemini-4-hydrogen (Продвинутая)</option>
-                <option value="gemini-3.8-flash">gemini-3.8-flash</option>
-            </select>
+            <input id="cfgGeminiModel" class="form-input" placeholder="ID доступной модели Gemini">
         </div>
 
         <!-- Секция OpenRouter -->
@@ -621,7 +617,7 @@
         <div class="modal-status" id="cfgStatus"></div>
 
         <div class="modal-actions">
-            <button class="action-btn" onclick="testConnection()">
+            <button class="action-btn" onclick="testConnection(this)">
                 <span>ТЕСТ СВЯЗИ</span>
             </button>
             <button class="action-btn success" onclick="saveSettingsFromUI()">
@@ -962,16 +958,22 @@
             return value === '' ? null : Number(value);
         }
 
-        function saveSettingsFromUI() {
-            cfgStatus.textContent = 'Сохранение настроек...';
-            const payload = {
+        function providerSettings() {
+            return {
                 ai_provider: document.getElementById('cfgProvider').value,
                 gemini_api_key: document.getElementById('cfgGeminiKey').value.trim(),
-                gemini_model: document.getElementById('cfgGeminiModel').value,
+                gemini_model: document.getElementById('cfgGeminiModel').value.trim(),
                 openrouter_api_key: document.getElementById('cfgOpenRouterKey').value.trim(),
                 openrouter_model: document.getElementById('cfgOpenRouterModel').value.trim(),
                 ollama_url: document.getElementById('cfgOllamaUrl').value.trim(),
                 ollama_model: document.getElementById('cfgOllamaModel').value.trim(),
+            };
+        }
+
+        function saveSettingsFromUI() {
+            cfgStatus.textContent = 'Сохранение настроек...';
+            const payload = {
+                ...providerSettings(),
                 microphone_index: micSelectValue(),
                 wake_word: document.getElementById('cfgWake').value.trim() || 'Пятница',
                 voice_profile: document.getElementById('cfgVoiceProfile').value,
@@ -996,22 +998,19 @@
             }
         }
 
-        function testConnection() {
+        async function testConnection(button) {
+            button.disabled = true;
             cfgStatus.style.color = '#ffe259';
             cfgStatus.textContent = 'Проверка связи с нейросетью...';
-            if (window.pywebview && window.pywebview.api) {
-                window.pywebview.api.test_api_connection().then(res => {
-                    if (res && res.success) {
-                        cfgStatus.style.color = '#00ffaa';
-                        cfgStatus.textContent = '✓ Связь установлена! ' + res.message;
-                    } else {
-                        cfgStatus.style.color = '#ff3c5a';
-                        cfgStatus.textContent = '✗ ' + (res ? res.error : 'Ошибка проверки');
-                    }
-                }).catch(err => {
-                    cfgStatus.style.color = '#ff3c5a';
-                    cfgStatus.textContent = 'Ошибка: ' + err;
-                });
+            try {
+                const res = await window.pywebview.api.test_api_connection(providerSettings());
+                cfgStatus.style.color = res.success ? '#00ffaa' : '#ff3c5a';
+                cfgStatus.textContent = res.success ? '✓ Связь установлена! ' + res.message : '✗ ' + res.error;
+            } catch {
+                cfgStatus.style.color = '#ff3c5a';
+                cfgStatus.textContent = 'Не удалось выполнить проверку через приложение.';
+            } finally {
+                button.disabled = false;
             }
         }
 

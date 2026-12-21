@@ -70,3 +70,72 @@ class Regression(unittest.TestCase):
         with patch('assistant.tools.start_timer') as start:
             UniversalAIBrain()._execute_openai_tool_calls([call])
             start.assert_not_called()
+
+
+class Routing(unittest.TestCase):
+    @patch('assistant.brain.ai_brain.process')
+    def test_local_first(self, ask):
+        for text in ['Привет!', 'Который час?', 'Сколько времени?', 'Список команд']:
+            self.assertTrue(brain.route_command(text))
+        with patch('assistant.commands.start_timer') as timer:
+            brain.route_command('поставь таймер на 5 минут')
+            timer.assert_called_once_with(300)
+        ask.assert_not_called()
+
+    @patch('assistant.brain.ai_brain.process')
+    def test_confirm_locally(self, ask):
+        self.assertEqual(brain.route_command('Перезагрузи ПК!'), '__CONFIRM_RESTART__')
+        self.assertEqual(brain.route_command('Выключи компьютер'), '__CONFIRM_SHUTDOWN__')
+        ask.assert_not_called()
+
+    @patch('assistant.brain.load_settings', return_value={'ai_enabled': True})
+    @patch('assistant.brain.ai_brain.process', return_value='Ответ')
+    def test_unknown(self, ask, settings):
+        question = 'Почему небо голубое?'
+        self.assertEqual(brain.route_command(question), 'Ответ')
+        ask.assert_called_once_with(question, save_history=True)
+        ask.return_value = '__CONFIRM_RESTART__'
+        self.assertIsNone(brain.route_command(question))
+
+
+class Connection(unittest.TestCase):
+    def setUp(self):
+        from assistant.connection import check_connection
+        self.check = check_connection
+        self.settings = config.DEFAULT_SETTINGS.copy()
+        self.enterContext(patch.dict('os.environ', {}, clear=True))
+        self.enterContext(patch('assistant.connection.load_settings', return_value=self.settings))
+        self.probe = self.enterContext(patch('assistant.connection._probe', return_value='OK'))
+
+    def test_form_without_save(self):
+        with patch.object(memory_manager, 'add_message') as write, patch('config.save_settings') as save:
+            result = self.check({'ai_provider': 'ollama', 'ollama_model': 'new', 'ollama_url': 'http://localhost:5555/v1'})
+            self.assertTrue(result['success'])
+            self.probe.assert_called_once_with('ollama', 'new', 'ollama', 'http://localhost:5555/v1')
+            self.assertEqual(self.settings, config.DEFAULT_SETTINGS)
+            save.assert_not_called()
+            write.assert_not_called()
+
+    def test_selected_no_fallback(self):
+        self.probe.side_effect = RuntimeError('private')
+        result = self.check({'ai_provider': 'openrouter', 'openrouter_api_key': 'private'})
+        self.assertFalse(result['success'])
+        self.assertNotIn('private', result['error'])
+        self.probe.assert_called_once()
+
+    def test_missing_key(self):
+        self.assertFalse(self.check({'ai_provider': 'gemini'})['success'])
+        self.probe.assert_not_called()
+
+    def test_auto_empty_response(self):
+        self.probe.side_effect = [' ', 'OK']
+        result = self.check({'gemini_api_key': 'test'})
+        self.assertEqual(result['provider'], 'ollama')
+        self.assertEqual([c.args[0] for c in self.probe.call_args_list], ['gemini', 'ollama'])
+
+    @patch.dict('os.environ', {'GEMINI_API_KEY': 'environment'})
+    def test_form_key_precedence(self):
+        self.check({'ai_provider': 'gemini', 'gemini_api_key': ' form '})
+        self.assertEqual(self.probe.call_args.args[2], 'form')
+        self.check({'ai_provider': 'gemini', 'gemini_api_key': ''})
+        self.assertEqual(self.probe.call_args.args[2], 'environment')

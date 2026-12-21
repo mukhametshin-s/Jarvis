@@ -30,9 +30,8 @@ from assistant.speech import (
     error_sound,
     shutdown_sound
 )
-from assistant.brain import get_response
+from assistant.brain import route_command
 from assistant.commands import (
-    handle_command,
     get_help_topics_text,
     get_help_for_topic,
     shutdown_windows,
@@ -229,19 +228,9 @@ class JarvisJsApi:
             return {"success": True, "message": "Настройки успешно сохранены!"}
         return {"success": False, "error": "Неверный формат данных."}
 
-    def test_api_connection(self):
-        """Выполняет тестовый запрос к активной нейросети без записи в историю."""
-        from assistant.brain import get_response
-        try:
-            res = get_response(
-                "Проверка связи. Ответь кратко: 'Система F.R.I.D.A.Y. на связи'",
-                save_history=False,
-            )
-            if res:
-                return {"success": True, "message": res}
-            return {"success": False, "error": "Нейросеть не вернула ответ. Проверьте ключ или соединение."}
-        except Exception as e:
-            return {"success": False, "error": str(e)}
+    def test_api_connection(self, form=None):
+        from assistant.connection import check_connection
+        return check_connection(form)
 
 
 def voice_loop():
@@ -382,7 +371,7 @@ def _start_tray_icon(api: JarvisJsApi):
 
 
 def process_command(command: str, is_voice: bool = False):
-    """Обрабатывает фразу через Gemini и систему команд, обновляя сферу."""
+    """Обрабатывает фразу с приоритетом локальных команд, обновляя сферу."""
     global pending_action, pending_until
 
     stripped = wake_command(command)
@@ -433,12 +422,7 @@ def process_command(command: str, is_voice: bool = False):
 
     update_ui_state("thinking", "Пятница думает...")
 
-    # 1. Запрос в Gemini Brain (с Function Calling для всех действий)
-    response = get_response(command)
-
-    if not response:
-        # 2. Локальный резервный обработчик
-        response = handle_command(command)
+    response = route_command(command)
 
     if response in ["__HELP_TOPICS__", "__CONFIRM_SHUTDOWN__", "__CONFIRM_RESTART__"]:
         pending_until = time.monotonic() + 30

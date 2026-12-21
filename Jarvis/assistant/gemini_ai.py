@@ -26,11 +26,8 @@ class GeminiBrain:
         self._initialize()
 
     def _get_api_key(self) -> str:
-        key = os.environ.get("GEMINI_API_KEY")
-        if not key:
-            settings = load_settings()
-            key = settings.get("gemini_api_key", "").strip()
-        return key
+        key = load_settings().get("gemini_api_key", "").strip()
+        return key or os.environ.get("GEMINI_API_KEY", "").strip()
 
     def _build_config(self):
         full_prompt = SYSTEM_INSTRUCTION + memory_manager.get_system_prompt_context()

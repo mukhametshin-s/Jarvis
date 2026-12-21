@@ -7,7 +7,7 @@ const sections = ['Обзор','Исправления','Установка']
 const ids = ['overview','fixes','install']
 const changes = [
   [Mic,'Голосовая активация','Ассистент слышит команду сразу после имени. Слово активации можно изменить в настройках.'],
-  [Cpu,'Подключение к ИИ','Запросы больше не уходят другим провайдерам, если вы выбрали один конкретный сервис.'],
+  [Cpu,'Подключение к ИИ','Проверьте модель до сохранения настроек. Если выбран один провайдер, запрос уйдёт только ему.'],
   [AudioLines,'Озвучка ответов','После остановки речи предыдущая реплика больше не прерывает воспроизведение новой.'],
   [ShieldCheck,'Управление питанием','Перед выключением или перезагрузкой ПК ассистент запрашивает подтверждение.'],
   [Timer,'Работа таймера','Отменённый таймер больше не сбрасывает новый. Остаток времени выводится в минутах и секундах.'],
@@ -41,10 +41,10 @@ export default function App(){
  <div className="actions"><a className="primary" download href="/Jarvis-fixed.zip"><Download size={20}/>Скачать ZIP</a><a className="secondary" href="#install"><BookOpen size={20}/>Установка</a></div>
  <div className="meta"><svg viewBox="0 0 20 20" width="16" height="16" fill="currentColor"><path d="M0 3l8-1v7H0zm9.3-1.2L20 0v9.1H9.3zM0 10.3h8v7L0 16zm9.3 0H20V20L9.3 18z"/></svg> Windows 10/11 <b/> <svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor"><path id="py" fillRule="evenodd" d="M12 1C7 1 7 2 7 5v1h5v1H5C0 7 0 17 5 17h1v-3c0-2 1.5-3 3.5-3H15c2 0 3-1 3-3V4c0-2-1-3-6-3M10 3a1 1 0 1 0 0 2 1 1 0 0 0 0-2"/><use href="#py" transform="rotate(180 12 12)"/></svg> Python 3.11+</div>
  </div></div></section>
- <section id="fixes" className="wrap"><div className="sectionTitle"><h2>Что исправлено</h2><span><CircleCheck size={17}/>8 тестов пройдено</span></div>
+ <section id="fixes" className="wrap"><div className="sectionTitle"><h2>Что исправлено</h2><span><CircleCheck size={17}/>16 тестов пройдено</span></div>
  <div className="cards">{changes.map(([Icon,title,desc])=><article key={title}><div className="icon"><Icon size={23} strokeWidth={1.8}/></div><h3>{title}</h3><p>{desc}</p></article>)}</div></section>
  <section className="wrap" id="install"><h2>Установка</h2><p>Установите Python 3.11+ x64 и Microsoft Edge WebView2. Распакуйте <a href="/Jarvis-fixed.zip" download>ZIP-архив</a>, откройте PowerShell в папке Jarvis и выполните команды по порядку.</p>
  {commands.map(c=><Command key={c} line={c}/>)}
- <p>После запуска скажите «Пятница, сколько времени?» или введите «время». Для распознавания речи нужен интернет. Провайдера ИИ и микрофон можно выбрать в настройках приложения.</p></section>
+ <p>После запуска скажите «Пятница, сколько времени?» или введите «время». Для распознавания речи нужен интернет. Время, таймер и другие локальные команды работают без обращения к ИИ.</p></section>
  </main><footer><div className="wrap"><Brand/><a href="#overview">Наверх <ArrowUp size={16}/></a></div></footer></>
 }

@@ -1,21 +1,25 @@
 from datetime import datetime
 from config import load_settings
 from assistant.ai_brain import ai_brain
+from assistant.commands import handle_command
+
+
+def route_command(text):
+    local = handle_command(text.strip().rstrip('.!?'))
+    if local is not None:
+        return local
+    reply = get_response(text)
+    # Служебные ответы принимаем только от локального обработчика.
+    if reply not in ('__HELP_TOPICS__', '__CONFIRM_SHUTDOWN__', '__CONFIRM_RESTART__'):
+        return reply
 
 
 def get_response(text, save_history: bool = True):
-    text_clean = text.lower().strip()
-
-    # 1. Запрос в универсальный AI мозг (Gemini / OpenRouter / Ollama)
+    text_clean = text.lower().strip().rstrip(".!?")
     settings = load_settings()
-    if text_clean.rstrip(".!?") in ("выключи компьютер", "выключи пк", "перезагрузи компьютер", "перезагрузи пк"):
-        return None  # Только локальная обработка с явным подтверждением.
-    if settings.get("ai_enabled", True):
-        ai_response = ai_brain.process(text, save_history=save_history)
-        if ai_response:
-            return ai_response
+    if text_clean in ("выключи компьютер", "выключи пк", "перезагрузи компьютер", "перезагрузи пк"):
+        return None
 
-    # 2. Локальный оффлайн-резерв базовых фраз
     if text_clean in [
         "привет",
         "здравствуй",
@@ -65,4 +69,6 @@ def get_response(text, save_history: bool = True):
 
         return f"Сейчас {hours} часов {minutes} минут."
 
+    if settings.get("ai_enabled", True):
+        return ai_brain.process(text, save_history=save_history)
     return None

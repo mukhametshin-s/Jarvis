@@ -1,83 +1,42 @@
 # Jarvis / F.R.I.D.A.Y.
 
-Локальная версия проекта, собранная из архива `fix-jarvis-repository-errors.zip`. В репозитории две части:
+`Jarvis/` — голосовой ассистент для Windows с HUD на pywebview и консольным режимом. В корне находится сайт на React, Vite и Tailwind. Для запуска ассистента Node.js не нужен.
 
-- **Корень проекта** — одностраничный сайт-презентация на React + Vite + Tailwind с описанием исправлений, инструкцией по установке и ссылкой на скачивание архива.
-- **`Jarvis/`** — голосовой ассистент для Windows на Python: HUD-интерфейс на `pywebview`, распознавание речи, озвучка и поддержка Gemini, OpenRouter и Ollama.
+## Запуск из исходников на Windows 10/11 x64
 
-## Быстрый старт
-
-### Сайт-презентация
-
-```powershell
-npm install
-npm run dev
-```
-
-Vite выведет локальный адрес (по умолчанию `http://localhost:5173`). Для production-сборки:
-
-```powershell
-npm run build
-npm run preview
-```
-
-Готовая сборка лежит в `dist/`. Файл `public/Jarvis-fixed.zip` (копия исходного архива) добавлен, чтобы кнопка «Скачать ZIP» работала и в dev-режиме, и в сборке.
-
-### Голосовой ассистент
-
-Зависимости уже установлены в `Jarvis/.venv` (использован установленный Python 3.13; в README ассистента указан Python 3.11). Для повторной установки:
+Распакуйте `Jarvis-fixed.zip` или откройте клон репозитория. Установите Python 3.11 x64 и Microsoft Edge WebView2 Runtime. В PowerShell из каталога с этим README выполните:
 
 ```powershell
 cd Jarvis
 py -3.11 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
 .\.venv\Scripts\python.exe -m unittest discover -s tests
-```
-
-Запуск HUD-виджета:
-
-```powershell
-cd Jarvis
 .\.venv\Scripts\python.exe app.py
 ```
 
-Запуск консольного режима:
+Для консольного режима замените `app.py` на `main.py`. Сборка установщика и проверка на Windows описаны в [WINDOWS.md](WINDOWS.md).
+
+## Команды и подключение
+
+В HUD введите «время» или скажите «Пятница, который час?». В HUD и консоли сначала выполняются локальные команды (таймер, справка, запуск приложений и другие), затем проверяются базовые фразы. Только нераспознанный запрос передаётся включённому ИИ. Выключение и перезагрузка требуют подтверждения. Для распознавания речи Google нужны микрофон и интернет, даже если команда локальная.
+
+В настройках HUD выберите провайдера и укажите доступную модель:
+
+- **Gemini** и **OpenRouter**: введите API-ключ или оставьте поле пустым для использования `GEMINI_API_KEY` или `OPENROUTER_API_KEY` соответственно.
+- **Ollama**: запустите сервер, укажите адрес OpenAI API (обычно `http://localhost:11434/v1`) и имя установленной модели из `ollama list`.
+- **Авто**: Gemini → OpenRouter → Ollama до первого успешного ответа. При явном выборе сервис не меняется.
+
+«Тест связи» отправляет короткий запрос с текущими полями формы, без истории, памяти и инструментов. Он не сохраняет настройки. При успехе отображаются провайдер и модель. Для применения нажмите «Сохранить». Не публикуйте `Jarvis/config/`: там могут быть ключи, история, задачи и память.
+
+## Сайт и исходный ZIP
+
+В корне проекта с Node.js 22.12+ выполните:
 
 ```powershell
-cd Jarvis
-.\.venv\Scripts\python.exe main.py
+npm ci
+npm run dev
 ```
 
-Перед использованием ИИ-провайдера укажите API-ключ в `Jarvis/config/settings.json` или в переменной окружения `GEMINI_API_KEY`. Для работы голосового ввода нужны микрофон и доступ в интернет (распознавание Google), для окна — Microsoft Edge WebView2 Runtime.
+Проверка и сборка: `npx tsc --noEmit`, затем `npm run build`. Просмотр сборки: `npm run preview`.
 
-## Проверка
-
-- `npm run build` — сборка проходит успешно.
-- `npm audit` — 0 уязвимостей (Vite обновлён до 7.3.8).
-- `Jarvis/.venv/Scripts/python.exe -m unittest discover -s tests` — 8 из 8 тестов пройдены.
-- Импорт основных модулей ассистента (`app`, `config`, `assistant.*`) проходит без ошибок.
-
-## Структура
-
-```text
-.
-├── index.html
-├── package.json
-├── public/
-│   ├── voice.jpg
-│   └── Jarvis-fixed.zip
-├── src/
-│   ├── App.tsx
-│   ├── index.css
-│   ├── main.tsx
-│   └── utils/cn.ts
-└── Jarvis/
-    ├── app.py
-    ├── main.py
-    ├── config.py
-    ├── requirements.txt
-    ├── assistant/
-    ├── config/
-    ├── gui/
-    └── tests/
-```
+Кнопка «Скачать ZIP» отдаёт `public/Jarvis-fixed.zip`. В архиве — исходники ассистента и сайта, тесты, документация и файлы сборки Windows. Настройки пользователей, окружения, кэши, EXE, результаты сборки и сам ZIP не включены. Vite копирует готовый архив в `dist/`, но не обновляет его содержимое. Проверить целостность можно командой `py -3.11 -m zipfile -t public/Jarvis-fixed.zip`.

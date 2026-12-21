@@ -8,9 +8,8 @@ from assistant.speech import (
     error_sound,
     shutdown_sound
 )
-from assistant.brain import get_response
+from assistant.brain import route_command
 from assistant.commands import (
-    handle_command,
     get_help_for_topic,
     shutdown_windows,
     restart_windows
@@ -128,18 +127,7 @@ def main():
 
                     print("📋 Обработка запроса:", command)
 
-                    # 1. Основная обработка через Gemini Brain (AI + Function Calling)
-                    response = get_response(command)
-
-                    if response:
-                        beep()
-                        # Воспроизводим ответ в фоновом режиме, чтобы пользователь мог перебить в любой момент!
-                        speak(response, block=False)
-                        command = None
-                        continue
-
-                    # 2. Локальный обработчик (резервный)
-                    command_response = handle_command(command)
+                    command_response = route_command(command)
 
                     if command_response == "__HELP_TOPICS__":
                         speak("На какую тему вы бы хотели посмотреть команды?", block=False)
