@@ -11,16 +11,19 @@ for _stream in (sys.stdout, sys.stderr):
                 pass
 
 import json
+import os
 import queue
 import datetime
 import threading
 import time
+import traceback
 from pathlib import Path
 
 import webview
 
 from assistant.listener import listen
-from config import wake_word, wake_command, load_settings
+from app_version import __version__
+from config import wake_word, wake_command, load_settings, is_yes, LOG_FILE
 from assistant.speech import (
     speak,
     beep,
@@ -63,6 +66,51 @@ INTERRUPT_WORDS = ["стоп", "стой", "замолчи", "молчи", "ти
 ACTIVE_TIMEOUT = load_settings()["active_timeout"]
 
 
+def shutdown_app():
+    """Корректно завершает приложение: речь, значок в трее и окно."""
+    global is_running
+    is_running = False
+    stop_speaking()
+    if tray_icon:
+        try:
+            tray_icon.stop()
+        except Exception:
+            pass
+    if active_window:
+        try:
+            active_window.destroy()
+        except Exception:
+            pass
+
+
+def message_box(text: str, title: str = "Jarvis"):
+    """Сообщение об ошибке: в приложении без консоли это единственный способ показать её."""
+    try:
+        import ctypes
+        ctypes.windll.user32.MessageBoxW(None, text, title, 0x10)
+    except Exception:
+        print(text)
+
+
+_instance_mutex = None
+
+
+def acquire_single_instance() -> bool:
+    """Не даёт запустить второй экземпляр: два ассистента одновременно слушали бы микрофон."""
+    global _instance_mutex
+    if sys.platform != "win32":
+        return True
+    try:
+        import ctypes
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.CreateMutexW.restype = ctypes.c_void_p
+        kernel32.CreateMutexW.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_wchar_p]
+        _instance_mutex = kernel32.CreateMutexW(None, False, "Jarvis.Friday.HUD.Mutex")
+        return ctypes.get_last_error() != 183  # ERROR_ALREADY_EXISTS
+    except Exception:
+        return True
+
+
 def update_ui_state(state: str, text: str = ""):
     """Обновляет состояние сферы и текст в UI через JavaScript."""
     if active_window:
@@ -99,17 +147,7 @@ class JarvisJsApi:
                 active_window.minimize()
 
     def close(self):
-        global is_running
-        is_running = False
-        stop_speaking()
-        if tray_icon:
-            try:
-                tray_icon.stop()
-            except Exception:
-                pass
-        if active_window:
-            active_window.destroy()
-        sys.exit(0)
+        shutdown_app()
 
     def stop_speech(self):
         print("⏹️ Речь прервана кнопкой СТОП в UI.")
@@ -235,8 +273,6 @@ class JarvisJsApi:
 
 def voice_loop():
     """Основной рабочий поток распознавания речи и диалога."""
-    global is_running
-
     time.sleep(1.0)  # Даем окну загрузиться
     update_ui_state("idle", f"Система готова к работе. Скажите «{wake_word()}».")
 
@@ -299,10 +335,8 @@ def voice_loop():
                 shutdown_sound()
                 update_ui_state("idle", "Завершаю работу.")
                 speak("Хорошо, завершаю работу.", block=True)
-                if active_window:
-                    active_window.destroy()
-                is_running = False
-                sys.exit(0)
+                shutdown_app()
+                return
 
             # Уход в сон
             if any(command.strip(".!?") == w for w in SLEEP_WORDS):
@@ -322,10 +356,6 @@ def voice_loop():
                 process_command(command, is_voice=True)
 
 
-def _is_yes(text: str) -> bool:
-    return text.lower().strip() in ["да", "ага", "конечно", "подтверждаю", "выполняй"]
-
-
 def _create_tray_image():
     from PIL import Image, ImageDraw
     img = Image.new("RGBA", (64, 64), (2, 6, 13, 0))
@@ -336,7 +366,7 @@ def _create_tray_image():
 
 
 def _start_tray_icon(api: JarvisJsApi):
-    global tray_icon, window_visible
+    global tray_icon
     try:
         import pystray
 
@@ -402,7 +432,7 @@ def process_command(command: str, is_voice: bool = False):
             update_ui_state("idle", "Ожидаю команду...")
             return
         if action in ("shutdown", "restart"):
-            if _is_yes(command):
+            if is_yes(command):
                 shutdown_sound()
                 msg = "Выключаю компьютер." if action == "shutdown" else "Перезагружаю компьютер."
                 update_ui_state("speaking", msg)
@@ -452,10 +482,17 @@ def process_command(command: str, is_voice: bool = False):
     update_ui_state("idle", "Ожидаю команду...")
 
 
+WEBVIEW2_URL = "https://go.microsoft.com/fwlink/p/?LinkId=2124703"
+
+
 def main():
     global active_window
 
-    print("🚀 Запуск интерфейса Джарвиса F.R.I.D.A.Y....")
+    if not acquire_single_instance():
+        message_box("Jarvis уже запущен. Значок ассистента находится в области уведомлений рядом с часами.")
+        return
+
+    print(f"🚀 Запуск Jarvis {__version__} (F.R.I.D.A.Y.)...")
 
     api = JarvisJsApi()
     active_window = webview.create_window(
@@ -471,6 +508,8 @@ def main():
         background_color="#02060d"
     )
 
+    active_window.events.loaded += lambda: print("✅ Интерфейс загружен.")
+
     # Запускаем иконку в системном трее
     _start_tray_icon(api)
 
@@ -478,9 +517,29 @@ def main():
     worker_thread = threading.Thread(target=voice_loop, daemon=True)
     worker_thread.start()
 
-    # Запуск оконного цикла GUI
-    webview.start(debug=False)
+    # Запуск оконного цикла GUI. Без WebView2 pywebview иначе откатывается к устаревшему
+    # движку Internet Explorer, и интерфейс отображается неправильно.
+    try:
+        webview.start(gui="edgechromium", debug=False)
+    except Exception:
+        traceback.print_exc()
+        shutdown_app()
+        message_box(
+            "Не удалось открыть окно Jarvis.\n\nУстановите Microsoft Edge WebView2 Runtime:\n"
+            f"{WEBVIEW2_URL}\n\nПодробности записаны в журнал:\n{LOG_FILE or 'консоль'}"
+        )
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except Exception:
+        traceback.print_exc()
+        message_box(f"Jarvis аварийно завершился.\n\nЖурнал: {LOG_FILE or 'консоль'}")
+    finally:
+        # Все рабочие потоки демонические, но так процесс гарантированно закрывается сразу.
+        try:
+            sys.stdout.flush()
+        except Exception:
+            pass
+        os._exit(0)

@@ -1,4 +1,7 @@
+import os
 from PyInstaller.utils.hooks import collect_all, copy_metadata
+
+icon = os.path.join(SPECPATH, 'build', 'jarvis.ico')
 
 datas = [('gui/index.html', 'gui')]
 binaries = []
@@ -14,5 +17,6 @@ for dist in ['google-genai', 'openai', 'pywebview', 'SpeechRecognition']:
 
 a = Analysis(['app.py'], datas=datas, binaries=binaries, hiddenimports=imports)
 pyz = PYZ(a.pure)
-exe = EXE(pyz, a.scripts, [], exclude_binaries=True, name='Jarvis', console=False, upx=False)
+exe = EXE(pyz, a.scripts, [], exclude_binaries=True, name='Jarvis', console=False, upx=False,
+          icon=icon if os.path.isfile(icon) else None)
 coll = COLLECT(exe, a.binaries, a.datas, name='Jarvis', upx=False)

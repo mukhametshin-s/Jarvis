@@ -139,3 +139,32 @@ class Connection(unittest.TestCase):
         self.assertEqual(self.probe.call_args.args[2], 'form')
         self.check({'ai_provider': 'gemini', 'gemini_api_key': ''})
         self.assertEqual(self.probe.call_args.args[2], 'environment')
+
+
+class Hardening(unittest.TestCase):
+    def test_confirmation_ignores_punctuation(self):
+        for text in ['да', 'Да.', ' ДА! ', 'конечно,', 'Подтверждаю']:
+            self.assertTrue(config.is_yes(text), text)
+        for text in ['нет', 'не надо', '', None, 'да нет']:
+            self.assertFalse(config.is_yes(text), text)
+
+    def test_installed_app_keeps_data_outside_program_dir(self):
+        installed = config.default_config_dir(True, Path('C:/Programs/Jarvis'), 'C:/Users/u/AppData/Roaming')
+        self.assertEqual(installed, Path('C:/Users/u/AppData/Roaming/Jarvis/config'))
+        self.assertEqual(config.default_config_dir(False, Path('/src/Jarvis')), Path('/src/Jarvis/config'))
+
+    def test_calculator(self):
+        calc = commands.safe_calculate
+        self.assertEqual(calc('3*(4+5)'), 27)
+        self.assertEqual(calc('2^10'), 1024)
+        self.assertEqual(calc('2**-2'), 0.25)
+        self.assertEqual(calc('2**200'), 2 ** 200)
+
+    def test_calculator_rejects_hanging_and_unsafe_input(self):
+        calc = commands.safe_calculate
+        for text in ['9**9**9**9', '10**1001', '2**x', '__import__("os")', '"a"*5', '1/0']:
+            self.assertIsNone(calc(text), text)
+
+    def test_version_is_defined(self):
+        import app_version
+        self.assertRegex(app_version.__version__, r'^\d+\.\d+\.\d+$')

@@ -1,5 +1,6 @@
 from pathlib import Path
 import json
+import os
 import sys
 import re
 
@@ -14,13 +15,47 @@ for _stream in (sys.stdout, sys.stderr):
                 pass
 
 
-if getattr(sys, "frozen", False):
+APP_NAME = "Jarvis"
+FROZEN = bool(getattr(sys, "frozen", False))
+
+if FROZEN:
     BASE_DIR = Path(sys.executable).resolve().parent
 else:
     BASE_DIR = Path(__file__).resolve().parent
 
 
-CONFIG_DIR = BASE_DIR / "config"
+def default_config_dir(frozen, base_dir, appdata=None):
+    """Установленная версия хранит данные в %APPDATA%\\Jarvis, а не рядом с EXE.
+
+    Так обновление и переустановка не трогают ключи, историю и память,
+    а каталог программы остаётся чистым.
+    """
+    if frozen:
+        root = Path(appdata) if appdata else Path.home() / "AppData" / "Roaming"
+        return root / APP_NAME / "config"
+    return base_dir / "config"
+
+
+CONFIG_DIR = default_config_dir(FROZEN, BASE_DIR, os.environ.get("APPDATA"))
+LOG_FILE = CONFIG_DIR.parent / "jarvis.log" if FROZEN else None
+
+
+def setup_logging():
+    """В собранном приложении нет консоли: пишем вывод и ошибки в jarvis.log."""
+    if LOG_FILE is None:
+        return None
+    try:
+        LOG_FILE.parent.mkdir(parents=True, exist_ok=True)
+        if LOG_FILE.exists() and LOG_FILE.stat().st_size > 1_000_000:
+            LOG_FILE.replace(LOG_FILE.with_name("jarvis.old.log"))
+        stream = open(LOG_FILE, "a", encoding="utf-8", errors="replace", buffering=1)
+    except OSError:
+        return None
+    sys.stdout = sys.stderr = stream
+    return LOG_FILE
+
+
+setup_logging()
 
 SETTINGS_FILE = CONFIG_DIR / "settings.json"
 TASKS_FILE = CONFIG_DIR / "tasks.json"
@@ -169,6 +204,14 @@ def save_tasks(tasks):
 
 def wake_word():
     return load_settings()["wake_word"].strip() or "Пятница"
+
+
+YES_WORDS = {"да", "ага", "конечно", "подтверждаю", "выполняй", "yes"}
+
+
+def is_yes(text):
+    """Подтверждение вслух или текстом; знаки препинания не мешают («Да.», «да!»)."""
+    return re.sub(r"[^\w\s]", "", str(text or "").lower()).strip() in YES_WORDS
 
 
 def wake_command(text):

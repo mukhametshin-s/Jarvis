@@ -1051,6 +1051,8 @@ def safe_calculate(expression):
 
         return None
 
+    exponent_budget = 1
+
     for node in ast.walk(tree):
 
         if not isinstance(
@@ -1059,6 +1061,29 @@ def safe_calculate(expression):
         ):
 
             return None
+
+        # «9 ** 9 ** 9 ** 9» иначе зависает на вычислении гигантского числа:
+        # показатель должен быть числом, а произведение всех показателей — не больше 1000.
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Pow):
+
+            exponent = node.right
+
+            if isinstance(exponent, ast.UnaryOp):
+
+                exponent = exponent.operand
+
+            if (
+                not isinstance(exponent, ast.Constant)
+                or not isinstance(exponent.value, (int, float))
+            ):
+
+                return None
+
+            exponent_budget *= max(abs(exponent.value), 1)
+
+            if exponent_budget > 1000:
+
+                return None
 
         if isinstance(
             node,
