@@ -1,0 +1,42 @@
+name: Windows installer
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  package:
+    runs-on: windows-2022
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          architecture: x64
+      - name: Check Inno Setup 6
+        shell: pwsh
+        run: |
+          $dir = "${env:ProgramFiles(x86)}\Inno Setup 6"
+          if (!(Test-Path "$dir\ISCC.exe") -or !(Test-Path "$dir\Languages\Russian.isl")) {
+            choco install innosetup --version=6.4.3 --allow-downgrade --force -y --install-arguments="/ALLUSERS /LANG=english /COMPONENTS=compiler,files,help,languages"
+          }
+      - name: Build Jarvis and installer
+        run: python Jarvis/build_windows.py
+      - name: Check installation and uninstallation
+        shell: pwsh
+        run: |
+          $app = "$env:LOCALAPPDATA\Programs\Jarvis"
+          function RunSetup($file) {
+            $p = Start-Process -FilePath $file -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' -Wait -PassThru
+            if ($p.ExitCode -ne 0) { throw "Setup returned $($p.ExitCode)" }
+          }
+          RunSetup '.\Jarvis\dist\installer\Jarvis-Setup-x64.exe'
+          foreach ($file in 'Jarvis.exe','_internal\gui\index.html') {
+            if (!(Test-Path "$app\$file")) { throw "Missing $file" }
+          }
+          RunSetup "$app\unins000.exe"
+          if (Test-Path "$app\Jarvis.exe") { throw 'Uninstall failed' }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Jarvis-Windows-x64
+          path: Jarvis/dist/installer/Jarvis-Setup-x64.exe*
+          if-no-files-found: error
