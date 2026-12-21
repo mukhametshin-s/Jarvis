@@ -1,6 +1,7 @@
 from pathlib import Path
 import json
 import sys
+import re
 
 for _stream in (sys.stdout, sys.stderr):
     if _stream is not None and hasattr(_stream, "reconfigure"):
@@ -28,7 +29,7 @@ TASKS_FILE = CONFIG_DIR / "tasks.json"
 DEFAULT_SETTINGS = {
     "assistant_name": "Пятница",
     "language": "ru-RU",
-    "microphone_index": 1,
+    "microphone_index": None,
     "phrase_time_limit": 10,
     "listen_timeout": 15,
     "active_timeout": 15,
@@ -84,7 +85,12 @@ def load_settings():
             settings = json.load(file)
 
         result = DEFAULT_SETTINGS.copy()
+        if not isinstance(settings, dict):
+            return result
         result.update(settings)
+        for key, default in DEFAULT_SETTINGS.items():
+            if default is not None and type(result[key]) is not type(default):
+                result[key] = default
 
         return result
 
@@ -130,7 +136,10 @@ def load_tasks():
             "r",
             encoding="utf-8"
         ) as file:
-            return json.load(file)
+            tasks = json.load(file)
+            if not isinstance(tasks, list):
+                return []
+            return [t for t in tasks if isinstance(t, dict) and isinstance(t.get("text"), str)]
 
     except (
         json.JSONDecodeError,
@@ -156,6 +165,17 @@ def save_tasks(tasks):
             ensure_ascii=False,
             indent=4
         )
+
+
+def wake_word():
+    return load_settings()["wake_word"].strip() or "Пятница"
+
+
+def wake_command(text):
+    """None — обращения нет, пустая строка — произнесено только имя."""
+    word = wake_word()
+    match = re.match(rf"^\s*{re.escape(word)}(?!\w)[\s,.:;!?—-]*", text, re.I)
+    return text[match.end():].strip() if match else None
 
 
 SETTINGS = load_settings()

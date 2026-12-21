@@ -44,13 +44,11 @@ class UniversalAIBrain:
             fn_name = tc.function.name
             try:
                 fn_args = json.loads(tc.function.arguments or "{}")
-            except Exception:
-                fn_args = {}
-            dispatcher = TOOL_DISPATCHER.get(fn_name)
-            if dispatcher:
-                res = dispatcher(fn_args)
-            else:
-                res = f"Функция {fn_name} не найдена."
+                if not isinstance(fn_args, dict):
+                    raise ValueError
+                res = TOOL_DISPATCHER[fn_name](fn_args)
+            except (KeyError, ValueError, TypeError, AttributeError):
+                res = "Недопустимая функция или аргументы."
             results.append({"tool_call_id": tc.id, "name": fn_name, "content": str(res)})
         return results
 
@@ -75,12 +73,17 @@ class UniversalAIBrain:
                     "tool_call_id": tr["tool_call_id"],
                     "content": tr["content"],
                 })
-            followup = client.chat.completions.create(
-                model=model,
-                messages=messages,
-                max_tokens=max_tokens,
-            )
-            final_text = (followup.choices[0].message.content or "").strip()
+            try:
+                followup = client.chat.completions.create(
+                    model=model,
+                    messages=messages,
+                    max_tokens=max_tokens,
+                )
+                final_text = (followup.choices[0].message.content or "").strip()
+            except Exception:
+                final_text = ""
+            if not final_text:
+                final_text = " ".join(tr["content"] for tr in tool_results) or "Нет ответа."
         else:
             final_text = (msg.content or "").strip()
 
@@ -133,24 +136,21 @@ class UniversalAIBrain:
         settings = load_settings()
         provider = settings.get("ai_provider", "auto").lower()
 
-        if provider == "gemini":
-            res = self._process_with_gemini(user_text, settings, save_history=save_history)
-            if res:
-                return res
-        elif provider == "openrouter":
-            res = self._process_with_openrouter(user_text, settings, save_history=save_history)
-            if res:
-                return res
-        elif provider == "ollama":
-            res = self._process_with_ollama(user_text, settings, save_history=save_history)
-            if res:
-                return res
-
-        for fn in (self._process_with_gemini, self._process_with_openrouter, self._process_with_ollama):
-            res = fn(user_text, settings, save_history=save_history)
-            if res:
-                return res
-
+        providers = {
+            "gemini": self._process_with_gemini,
+            "openrouter": self._process_with_openrouter,
+            "ollama": self._process_with_ollama,
+        }
+        for name in (providers if provider == "auto" else [provider]):
+            if name not in providers or (name == "gemini" and not settings.get("gemini_enabled", True)):
+                continue
+            try:
+                result = providers[name](user_text, settings, save_history=save_history)
+            except (ImportError, ValueError, OSError) as exc:
+                print(f"Ошибка подключения {name}: {exc}")
+                continue
+            if result:
+                return result
         return None
 
 

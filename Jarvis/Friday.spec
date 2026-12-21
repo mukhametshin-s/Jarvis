@@ -1,6 +1,7 @@
 # -*- mode: python ; coding: utf-8 -*-
-from PyInstaller.utils.hooks import collect_all, collect_submodules, collect_data_files
+from PyInstaller.utils.hooks import collect_all
 
+binaries = []
 datas = [
     ('gui', 'gui'),
 ]
@@ -36,6 +37,7 @@ hiddenimports = [
 for pkg in ['google.genai', 'webview', 'pythonnet', 'clr_loader', 'openai']:
     try:
         pkg_datas, pkg_binaries, pkg_hidden = collect_all(pkg)
+        binaries.extend(pkg_binaries)
         datas.extend(pkg_datas)
         hiddenimports.extend(pkg_hidden)
     except Exception:
@@ -44,7 +46,7 @@ for pkg in ['google.genai', 'webview', 'pythonnet', 'clr_loader', 'openai']:
 a = Analysis(
     ['app.py'],
     pathex=[],
-    binaries=[],
+    binaries=binaries,
     datas=datas,
     hiddenimports=hiddenimports,
     hookspath=[],

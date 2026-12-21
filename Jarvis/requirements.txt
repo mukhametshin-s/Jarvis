@@ -9,3 +9,5 @@ google-genai
 pywebview
 openai
 pystray
+pywin32; sys_platform == "win32"
+audioop-lts; python_version >= "3.13"

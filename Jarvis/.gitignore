@@ -1,0 +1,21 @@
+# Virtual environments & caches
+.venv/
+__pycache__/
+*.pyc
+*.pyo
+
+# Build artifacts & large archives
+build/
+dist/
+*.zip
+*.exe
+
+# Local configuration & secrets (API keys, dialog history, user memory)
+config/settings.json
+config/dialog_history.json
+config/user_memory.json
+config/tasks.json
+
+# Backup files
+assistant/commands_backup.py
+assistant/commands_before_launcher_fix.py

@@ -107,7 +107,7 @@ class VoiceManager:
 
         return pcm_bytes, sample_rate, channels
 
-    def _play_pcm(self, pcm_bytes: bytes, sample_rate: int, channels: int):
+    def _play_pcm(self, pcm_bytes: bytes, sample_rate: int, channels: int, stopped):
         pa = pyaudio.PyAudio()
         stream = None
         try:
@@ -119,7 +119,7 @@ class VoiceManager:
             )
             chunk_bytes = 2048 * channels
             for offset in range(0, len(pcm_bytes), chunk_bytes):
-                if self._stop_event.is_set():
+                if stopped.is_set():
                     break
                 stream.write(pcm_bytes[offset : offset + chunk_bytes])
         finally:
@@ -143,48 +143,56 @@ class VoiceManager:
             return
 
         self.stop()
-        self._stop_event.clear()
+        stopped = self._stop_event = threading.Event()
 
         self.current_text = text
         self._is_speaking = True
 
-        self._thread = threading.Thread(
+        worker = self._thread = threading.Thread(
             target=self._run_speech,
-            args=(text, settings),
+            args=(text, settings, stopped),
             daemon=True,
         )
-        self._thread.start()
+        worker.start()
 
         if block:
-            while self._is_speaking and self._thread and self._thread.is_alive():
-                self._thread.join(timeout=0.05)
+            stopped.wait()
 
-    def _run_speech(self, text: str, settings: dict):
-        pythoncom.CoInitialize()
+    def _run_speech(self, text: str, settings: dict, stopped):
+        initialized = False
         profile = str(settings.get("voice_profile", "jarvis")).lower().strip()
         try:
+            pythoncom.CoInitialize()
+            initialized = True
             if profile in ("jarvis", "pavel"):
                 try:
                     pcm, rate, channels = self._synthesize_jarvis_pcm(
                         text, settings, with_effect=(profile == "jarvis")
                     )
-                    if not self._stop_event.is_set() and pcm:
-                        self._play_pcm(pcm, rate, channels)
-                    return
+                    if pcm:
+                        if not stopped.is_set():
+                            self._play_pcm(pcm, rate, channels, stopped)
+                        return
                 except Exception as e:
                     print(f"⚠️ Ошибка голоса Jarvis ({e}), переключаюсь на стандартный TTS.")
 
             with self._lock:
-                self._engine = self._setup_pyttsx3_engine()
-            self._engine.say(text)
-            self._engine.runAndWait()
-        except Exception:
-            pass
+                if stopped.is_set():
+                    return
+                engine = self._engine = self._setup_pyttsx3_engine()
+            if not stopped.is_set():
+                engine.say(text)
+                engine.runAndWait()
+        except Exception as exc:
+            print("Ошибка синтеза речи:", exc)
         finally:
             with self._lock:
-                self._is_speaking = False
-                self._engine = None
-            pythoncom.CoUninitialize()
+                if self._stop_event is stopped:
+                    self._is_speaking = False
+                    self._engine = None
+            stopped.set()
+            if initialized:
+                pythoncom.CoUninitialize()
 
     def stop(self):
         """Мгновенно прерывает воспроизведение речи."""

@@ -1,5 +1,5 @@
 from datetime import datetime
-from config import SETTINGS, load_settings
+from config import load_settings
 from assistant.ai_brain import ai_brain
 
 
@@ -8,7 +8,9 @@ def get_response(text, save_history: bool = True):
 
     # 1. Запрос в универсальный AI мозг (Gemini / OpenRouter / Ollama)
     settings = load_settings()
-    if settings.get("ai_enabled", True) and settings.get("gemini_enabled", True):
+    if text_clean.rstrip(".!?") in ("выключи компьютер", "выключи пк", "перезагрузи компьютер", "перезагрузи пк"):
+        return None  # Только локальная обработка с явным подтверждением.
+    if settings.get("ai_enabled", True):
         ai_response = ai_brain.process(text, save_history=save_history)
         if ai_response:
             return ai_response

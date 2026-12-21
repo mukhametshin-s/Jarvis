@@ -10,6 +10,7 @@ from config import load_settings
 from assistant.speech import is_speaking, stop_speaking
 
 recognizer = sr.Recognizer()
+recognizer.operation_timeout = 10
 recognizer.dynamic_energy_threshold = True
 recognizer.pause_threshold = 0.8
 recognizer.phrase_threshold = 0.3
@@ -77,7 +78,12 @@ def listen(timeout=None, phrase_time_limit=None):
         microphone = sr.Microphone(device_index=microphone_index)
     except Exception as e:
         print(f"⚠️ Ошибка инициализации микрофона #{microphone_index}: {e}, использую системный по умолчанию.")
-        microphone = sr.Microphone()
+        try:
+            microphone = sr.Microphone()
+        except Exception as error:
+            print("Микрофон недоступен:", error)
+            listen_abort_event.wait(1)
+            return ""
 
     try:
         with microphone as source:
@@ -87,7 +93,7 @@ def listen(timeout=None, phrase_time_limit=None):
 
             seconds_per_buffer = float(source.CHUNK) / source.SAMPLE_RATE
             pause_buffer_count = int(math.ceil(recognizer.pause_threshold / seconds_per_buffer))
-            phrase_buffer_count = int(math.ceil(recognizer.phrase_threshold / seconds_per_buffer))
+            int(math.ceil(recognizer.phrase_threshold / seconds_per_buffer))
             non_speaking_buffer_count = int(math.ceil(recognizer.non_speaking_duration / seconds_per_buffer))
 
             elapsed_time = 0
@@ -173,11 +179,15 @@ def listen(timeout=None, phrase_time_limit=None):
         return ""
     except Exception as e:
         print("⚠️ Ошибка захвата звука:", e)
+        listen_abort_event.wait(1)
         return ""
 
     # Распознавание речи
     try:
         text = recognizer.recognize_google(audio, language=language)
+        if listen_abort_event.is_set():
+            listen_abort_event.clear()
+            return ""
         text = text.strip()
         if text:
             print(f"🗣️ Ты сказал: {text}")
@@ -185,6 +195,6 @@ def listen(timeout=None, phrase_time_limit=None):
         return ""
     except sr.UnknownValueError:
         return ""
-    except sr.RequestError as error:
+    except (sr.RequestError, OSError, ValueError) as error:
         print("❌ Ошибка сервиса распознавания Google:", error)
         return ""

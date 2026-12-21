@@ -1,7 +1,4 @@
 import json
-import os
-import sys
-from pathlib import Path
 from datetime import datetime
 
 from config import CONFIG_DIR
@@ -11,9 +8,7 @@ SHORT_TERM_FILE = CONFIG_DIR / "dialog_history.json"
 LONG_TERM_FILE = CONFIG_DIR / "user_memory.json"
 
 DEFAULT_LONG_TERM_MEMORY = {
-    "profile": {
-        "user_name": "Салават"
-    },
+    "profile": {},
     "preferences": {},
     "important_facts": {},
     "last_updated": ""
@@ -62,7 +57,11 @@ class MemoryManager:
 
     def get_short_term_history(self) -> list:
         """Возвращает историю недавних сообщений диалога."""
-        return self._load_json(SHORT_TERM_FILE, [])
+        history = self._load_json(SHORT_TERM_FILE, [])
+        if not isinstance(history, list):
+            return []
+        return [m for m in history if isinstance(m, dict)
+                and m.get("role") in ("assistant", "user") and isinstance(m.get("content"), str)]
 
     def add_message(self, role: str, content: str):
         """Добавляет реплику пользователя или ассистента в краткосрочную память."""
@@ -95,9 +94,11 @@ class MemoryManager:
 
     def get_long_term_data(self) -> dict:
         """Возвращает всю структуру долгосрочной памяти."""
-        data = self._load_json(LONG_TERM_FILE, DEFAULT_LONG_TERM_MEMORY.copy())
+        data = self._load_json(LONG_TERM_FILE, {})
+        if not isinstance(data, dict):
+            data = {}
         for section in ["profile", "preferences", "important_facts"]:
-            if section not in data:
+            if not isinstance(data.get(section), dict):
                 data[section] = {}
         return data
 

@@ -1,7 +1,6 @@
 from assistant.app_launcher import launch_from_start_menu
 import ast
 import ctypes
-import json
 import os
 import re
 import subprocess
@@ -9,7 +8,7 @@ import threading
 import time
 import webbrowser
 
-from datetime import datetime, date
+from datetime import datetime
 from pathlib import Path
 
 import psutil
@@ -42,7 +41,8 @@ def timer_finished():
     global timer_end_time
 
     with timer_lock:
-
+        if active_timer is not threading.current_thread():
+            return
         active_timer = None
         timer_end_time = None
 
@@ -65,7 +65,7 @@ def start_timer(seconds):
             active_timer.cancel()
 
         timer_end_time = (
-            time.time() + seconds
+            time.monotonic() + seconds
         )
 
         active_timer = threading.Timer(
@@ -111,7 +111,7 @@ def get_timer_remaining():
             return None
 
         remaining = (
-            timer_end_time - time.time()
+            timer_end_time - time.monotonic()
         )
 
     if remaining <= 0:

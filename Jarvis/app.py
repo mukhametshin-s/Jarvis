@@ -1,4 +1,3 @@
-import os
 import sys
 
 for _stream in (sys.stdout, sys.stderr):
@@ -21,6 +20,7 @@ from pathlib import Path
 import webview
 
 from assistant.listener import listen
+from config import wake_word, wake_command, load_settings
 from assistant.speech import (
     speak,
     beep,
@@ -31,7 +31,6 @@ from assistant.speech import (
     shutdown_sound
 )
 from assistant.brain import get_response
-from assistant.gemini_ai import gemini_brain
 from assistant.commands import (
     handle_command,
     get_help_topics_text,
@@ -56,17 +55,13 @@ is_running = True
 active_window = None
 tray_icon = None
 pending_action = None
+pending_until = 0
 window_visible = True
 
 EXIT_WORDS = ["выключись", "заверши работу", "выход из программы", "закройся"]
 SLEEP_WORDS = ["отбой", "пока", "до свидания", "хватит", "спасибо пока", "спи", "усни"]
 INTERRUPT_WORDS = ["стоп", "стой", "замолчи", "молчи", "тихо", "погоди"]
-ACTIVE_TIMEOUT = 15
-
-
-def is_wake_word(text):
-    text = text.lower().strip()
-    return any(w in text for w in ["пятница", "пятниц", "пятни", "пятн"])
+ACTIVE_TIMEOUT = load_settings()["active_timeout"]
 
 
 def update_ui_state(state: str, text: str = ""):
@@ -145,7 +140,6 @@ class JarvisJsApi:
                 abort_listening()
             except Exception:
                 pass
-            activation_sound()
             command_queue.put("__FORCE_WAKE__")
 
     def send_text(self, text: str):
@@ -188,7 +182,7 @@ class JarvisJsApi:
             "openrouter_model": settings.get("openrouter_model", "meta-llama/llama-3.3-70b-instruct"),
             "ollama_url": settings.get("ollama_url", "http://localhost:11434/v1"),
             "ollama_model": settings.get("ollama_model", "qwen2.5:3b"),
-            "microphone_index": settings.get("microphone_index", 1),
+            "microphone_index": settings.get("microphone_index", None),
             "speech_rate": settings.get("speech_rate", 185),
             "voice_profile": settings.get("voice_profile", "jarvis"),
             "voice_responses": settings.get("voice_responses", True),
@@ -225,26 +219,6 @@ class JarvisJsApi:
             settings.update(new_data)
             save_settings(settings)
 
-            # Синхронизация с папкой dist если запущено из нее
-            try:
-                dist_cfg = BASE_DIR / "dist" / "config"
-                if dist_cfg.exists():
-                    with open(dist_cfg / "settings.json", "w", encoding="utf-8") as f:
-                        json.dump(settings, f, ensure_ascii=False, indent=4)
-            except Exception:
-                pass
-
-            if "gemini_api_key" in new_data:
-                if new_data["gemini_api_key"]:
-                    os.environ["GEMINI_API_KEY"] = new_data["gemini_api_key"]
-                else:
-                    os.environ.pop("GEMINI_API_KEY", None)
-            if "openrouter_api_key" in new_data:
-                if new_data["openrouter_api_key"]:
-                    os.environ["OPENROUTER_API_KEY"] = new_data["openrouter_api_key"]
-                else:
-                    os.environ.pop("OPENROUTER_API_KEY", None)
-
             try:
                 from assistant.gemini_ai import gemini_brain
                 gemini_brain._initialize()
@@ -275,7 +249,7 @@ def voice_loop():
     global is_running
 
     time.sleep(1.0)  # Даем окну загрузиться
-    update_ui_state("idle", "Система готова к работе. Скажите «Пятница».")
+    update_ui_state("idle", f"Система готова к работе. Скажите «{wake_word()}».")
 
     while is_running:
         # Если сейчас обрабатывается команда или ассистент говорит — не мешаем
@@ -292,20 +266,23 @@ def voice_loop():
             pass
 
         # Слушаем микрофон в ожидании слова «Пятница»
+        first_command = None
         if not trigger:
             update_ui_state("idle")
             text = listen(timeout=1.0)
             if not text:
                 continue
 
-            if not is_wake_word(text):
+            first_command = wake_command(text)
+            if first_command is None:
                 continue
 
         # Пятница активирована голосом!
         print("\n⚡ Сфера Джарвиса активирована!")
         activation_sound()
         update_ui_state("listening", "Слушаю вас...")
-        speak("Слушаю.", block=True)
+        if not first_command:
+            speak("Слушаю.", block=True)
 
         # Режим непрерывного активного диалога
         while is_running:
@@ -313,7 +290,8 @@ def voice_loop():
                 break
 
             update_ui_state("listening", "Ожидаю голосовую команду...")
-            command = listen(timeout=ACTIVE_TIMEOUT)
+            command = first_command or listen(timeout=ACTIVE_TIMEOUT)
+            first_command = None
 
             if command_lock.locked():
                 break
@@ -338,14 +316,14 @@ def voice_loop():
                 sys.exit(0)
 
             # Уход в сон
-            if any(w == command or command.startswith(w) for w in SLEEP_WORDS):
+            if any(command.strip(".!?") == w for w in SLEEP_WORDS):
                 stop_speaking()
                 update_ui_state("idle", "Поняла, до связи.")
                 speak("Поняла, до связи.", block=True)
                 break
 
             # Прерывание речи
-            if any(w == command or command.startswith(w) for w in INTERRUPT_WORDS):
+            if any(command.strip(".!?") == w for w in INTERRUPT_WORDS):
                 stop_speaking()
                 update_ui_state("listening", "Молчу. Жду следующую команду.")
                 continue
@@ -405,12 +383,11 @@ def _start_tray_icon(api: JarvisJsApi):
 
 def process_command(command: str, is_voice: bool = False):
     """Обрабатывает фразу через Gemini и систему команд, обновляя сферу."""
-    global pending_action
+    global pending_action, pending_until
 
-    # Убираем имя ассистента из начала фразы
-    for w in ["пятница", "пятниц", "пятни", "пятн"]:
-        if command.startswith(w):
-            command = command[len(w):].strip()
+    stripped = wake_command(command)
+    if stripped is not None:
+        command = stripped
 
     if not command:
         speak("Да, я слушаю.", block=True)
@@ -422,6 +399,8 @@ def process_command(command: str, is_voice: bool = False):
         set_ui_dialog("ВЫ 🎙", command)
 
     # Обработка ожидающего подтверждения (выключение/перезагрузка/справка)
+    if time.monotonic() >= pending_until:
+        pending_action = None
     if pending_action:
         action = pending_action
         pending_action = None
@@ -462,6 +441,7 @@ def process_command(command: str, is_voice: bool = False):
         response = handle_command(command)
 
     if response in ["__HELP_TOPICS__", "__CONFIRM_SHUTDOWN__", "__CONFIRM_RESTART__"]:
+        pending_until = time.monotonic() + 30
         if response == "__CONFIRM_SHUTDOWN__":
             pending_action = "shutdown"
             response = "Вы уверены, что хотите выключить компьютер? Скажите да или нет."

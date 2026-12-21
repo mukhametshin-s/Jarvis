@@ -1,5 +1,4 @@
 import datetime
-import os
 import webbrowser
 from urllib.parse import quote_plus
 
@@ -26,8 +25,7 @@ from assistant.commands import (
     music_previous,
     open_yandex_music as internal_open_music,
     open_youtube as internal_open_youtube,
-    restart_windows,
-    shutdown_windows,
+    format_duration,
     start_timer,
     volume_down,
     volume_mute,
@@ -307,7 +305,7 @@ def tool_get_timer_status() -> str:
     """Сообщает, сколько времени осталось до срабатывания активного таймера."""
     try:
         res = get_timer_remaining()
-        return res or "Активный таймер сейчас не запущен."
+        return f"Осталось {format_duration(res)}." if res is not None else "Активный таймер сейчас не запущен."
     except Exception as e:
         return f"Ошибка получения статуса таймера: {str(e)}"
 
@@ -356,19 +354,15 @@ def tool_get_system_info() -> str:
 def tool_power_control(action: str) -> str:
     """
     Управление питанием компьютера.
-    Параметр action: 'lock' (заблокировать экран), 'shutdown' (выключить компьютер), 'restart' (перезагрузить компьютер).
+    Параметр action: 'lock' (заблокировать экран).
     """
     action = action.lower().strip()
     try:
         if action in ["lock", "заблокировать"]:
             lock_windows()
             return "Компьютер заблокирован."
-        if action in ["shutdown", "выключить"]:
-            shutdown_windows()
-            return "Компьютер выключается."
-        if action in ["restart", "перезагрузить"]:
-            restart_windows()
-            return "Компьютер перезагружается."
+        if action in ("shutdown", "restart", "выключить", "перезагрузить"):
+            return "Не выполнено. Нужна прямая команда пользователя и подтверждение."
         return f"Неизвестное действие питания: {action}"
     except Exception as e:
         return f"Ошибка управления питанием: {str(e)}"
@@ -630,10 +624,10 @@ OPENAI_TOOLS_SCHEMA = [
         "type": "function",
         "function": {
             "name": "tool_power_control",
-            "description": "Управление питанием: 'lock', 'shutdown', 'restart'.",
+            "description": "Управление питанием: 'lock'.",
             "parameters": {
                 "type": "object",
-                "properties": {"action": {"type": "string", "enum": ["lock", "shutdown", "restart"]}},
+                "properties": {"action": {"type": "string", "enum": ["lock"]}},
                 "required": ["action"],
             },
         },

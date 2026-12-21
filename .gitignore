@@ -1,21 +1,19 @@
-# Virtual environments & caches
-.venv/
+# Dependencies & build output
+node_modules/
+dist/
+*.local
+
+# Logs
+*.log
+npm-debug.log*
+
+# Python
 __pycache__/
 *.pyc
-*.pyo
+.venv/
 
-# Build artifacts & large archives
-build/
-dist/
-*.zip
-*.exe
-
-# Local configuration & secrets (API keys, dialog history, user memory)
-config/settings.json
-config/dialog_history.json
-config/user_memory.json
-config/tasks.json
-
-# Backup files
-assistant/commands_backup.py
-assistant/commands_before_launcher_fix.py
+# IDE / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
