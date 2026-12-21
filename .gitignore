@@ -17,3 +17,6 @@ __pycache__/
 .idea/
 .DS_Store
 Thumbs.db
+
+# Installer builds (published in GitHub Releases, not in git)
+Jarvis-Setup-x64.exe*

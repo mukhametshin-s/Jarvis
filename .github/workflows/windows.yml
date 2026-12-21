@@ -6,6 +6,7 @@ on:
     branches: [main]
     paths:
       - 'Jarvis/**'
+      - 'Install-Jarvis.ps1'
       - '.github/workflows/windows.yml'
     tags: ['v*']
 
@@ -33,6 +34,13 @@ jobs:
           if (!(Test-Path "$dir\ISCC.exe") -or !(Test-Path "$dir\Languages\Russian.isl")) {
             choco install innosetup --version=6.4.3 --allow-downgrade --force -y --install-arguments="/ALLUSERS /LANG=english /COMPONENTS=compiler,files,help,languages"
           }
+      - name: Check Install-Jarvis.ps1 syntax
+        shell: pwsh
+        run: |
+          $errors = $null
+          [System.Management.Automation.Language.Parser]::ParseFile("$PWD\Install-Jarvis.ps1", [ref]$null, [ref]$errors) | Out-Null
+          if ($errors) { $errors | ForEach-Object { Write-Error $_.Message }; throw 'Install-Jarvis.ps1 has syntax errors' }
+          if (Select-String -Path Install-Jarvis.ps1 -Pattern '[^\x00-\x7F]' -Quiet) { throw 'Install-Jarvis.ps1 must be ASCII-only (Windows PowerShell 5.1 reads it without BOM)' }
       - name: Build Jarvis and installer
         run: python Jarvis/build_windows.py
       - name: Install silently

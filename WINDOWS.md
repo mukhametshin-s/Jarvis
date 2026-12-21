@@ -20,6 +20,12 @@
 
 На каждом запуске: тесты и `pip check`, импорт приложения, сборка PyInstaller и Inno Setup, тихая установка, **запуск установленного Jarvis с ожиданием загрузки HUD** (по записи в `jarvis.log`), удаление. Журнал запуска выводится в логе шага. Микрофон и звук CI не проверяет.
 
+## Установка скриптом
+
+`Install-Jarvis.ps1` в корне репозитория не заменяет Inno Setup, а скачивает готовый `Jarvis-Setup-x64.exe` последнего релиза (или указанного через `-Version`), сверяет SHA-256 с файлом `.sha256` и запускает его. Параметры: `-Desktop`, `-AutoStart` (передаются установщику как задачи `desktopicon` и `autostart`), `-Silent` (`/VERYSILENT`), `-Ollama` и `-Model` (установка Ollama через winget или с ollama.com и `ollama pull`), `-Uninstall`.
+
+Файл должен оставаться только в ASCII: Windows PowerShell 5.1 читает UTF-8 без BOM как ANSI, а BOM ломает запуск через `irm | iex`. CI проверяет синтаксис и кодировку скрипта. Готовый `.exe` в репозиторий не коммитится, он публикуется только в Releases.
+
 ## Сборка локально
 
 Windows 10/11 x64, интернет, [Python 3.11 x64 с py launcher](https://www.python.org/downloads/release/python-3119/), [Inno Setup 6.3 или новее в линейке 6.x](https://jrsoftware.org/isdl.php) с Languages/Russian.isl. Закройте запущенный Jarvis, включая значок в трее. Из корня репозитория:
