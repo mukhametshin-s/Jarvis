@@ -84,7 +84,7 @@ DEFAULT_SETTINGS = {
     "openrouter_api_key": "",
     "openrouter_model": "meta-llama/llama-3.3-70b-instruct",
     "ollama_url": "http://localhost:11434/v1",
-    "ollama_model": "qwen2.5:3b"
+    "ollama_model": "qwen3:8b"
 }
 
 
@@ -123,6 +123,9 @@ def load_settings():
         if not isinstance(settings, dict):
             return result
         result.update(settings)
+        # Прежняя модель по умолчанию заменена на qwen3:8b.
+        if result.get("ollama_model") == "qwen2.5:3b":
+            result["ollama_model"] = DEFAULT_SETTINGS["ollama_model"]
         for key, default in DEFAULT_SETTINGS.items():
             if default is not None and type(result[key]) is not type(default):
                 result[key] = default

@@ -52,8 +52,12 @@ class UniversalAIBrain:
             results.append({"tool_call_id": tc.id, "name": fn_name, "content": str(res)})
         return results
 
-    def _process_openai_compatible(self, client, model: str, user_text: str, max_tokens: int, save_history: bool):
+    def _process_openai_compatible(self, client, model: str, user_text: str, max_tokens: int, save_history: bool,
+                                   no_think: bool = False):
         messages = self._build_openai_messages(user_text)
+        if no_think:
+            # Qwen3: отключаем длинные рассуждения, иначе они съедают лимит токенов.
+            messages[0]["content"] += "\n/no_think"
         resp = client.chat.completions.create(
             model=model,
             messages=messages,
@@ -87,6 +91,8 @@ class UniversalAIBrain:
         else:
             final_text = (msg.content or "").strip()
 
+        from assistant.ollama_manager import strip_thinking
+        final_text = strip_thinking(final_text)
         clean_text = final_text.replace("*", "").replace("#", "").replace("`", "")
         if save_history:
             memory_manager.add_message("user", user_text)
@@ -122,11 +128,22 @@ class UniversalAIBrain:
 
     def _process_with_ollama(self, user_text: str, settings: dict, save_history: bool = True):
         from openai import OpenAI
+        from assistant import ollama_manager
         url = settings.get("ollama_url", "http://localhost:11434/v1")
-        model = settings.get("ollama_model", "qwen2.5:3b")
-        client = OpenAI(base_url=url, api_key="ollama", timeout=60.0)
+        model = settings.get("ollama_model", "qwen3:8b")
+        # Сервер Ollama запускается автоматически, если он локальный и ещё не работает.
+        if not ollama_manager.ensure_running(url):
+            print("⚠️ Ollama недоступна: не найдена или не запустилась.")
+            return None
+        if not ollama_manager.has_model(url, model):
+            print(f"⚠️ Модель {model} не установлена. Выполните в PowerShell: ollama pull {model}")
+            return None
+        # Первый запрос 8B-модели грузит её в память, поэтому таймаут увеличен.
+        client = OpenAI(base_url=url, api_key="ollama", timeout=180.0)
         try:
-            return self._process_openai_compatible(client, model, user_text, max_tokens=200, save_history=save_history)
+            return self._process_openai_compatible(client, model, user_text, max_tokens=300,
+                                                   save_history=save_history,
+                                                   no_think=ollama_manager.is_qwen3(model))
         except Exception as e:
             print(f"⚠️ Ошибка Ollama (проверьте, запущена ли программа Ollama): {e}")
             return None

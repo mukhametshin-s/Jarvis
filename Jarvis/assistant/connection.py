@@ -16,11 +16,25 @@ def _probe(name, model, key, url):
             return client.models.generate_content(model=model, contents=PROMPT).text
 
     from openai import OpenAI
+    prompt, timeout = PROMPT, 20
+    if name == 'ollama':
+        from assistant import ollama_manager
+        if not ollama_manager.ensure_running(url):
+            raise ConnectionError('Ollama не запущена')
+        if not ollama_manager.has_model(url, model):
+            raise LookupError('model not installed')
+        timeout = 120  # первая загрузка 8B-модели в память может быть долгой
+        if ollama_manager.is_qwen3(model):
+            prompt += ' /no_think'
     base = 'https://openrouter.ai/api/v1' if name == 'openrouter' else url
-    with OpenAI(base_url=base, api_key=key, timeout=20, max_retries=0) as client:
+    with OpenAI(base_url=base, api_key=key, timeout=timeout, max_retries=0) as client:
         response = client.chat.completions.create(
-            model=model, messages=[{'role': 'user', 'content': PROMPT}], max_tokens=64)
-        return response.choices[0].message.content
+            model=model, messages=[{'role': 'user', 'content': prompt}], max_tokens=256 if name == 'ollama' else 64)
+        text = response.choices[0].message.content
+        if name == 'ollama':
+            from assistant.ollama_manager import strip_thinking
+            text = strip_thinking(text)
+        return text
 
 
 def check_connection(form=None):
@@ -56,6 +70,10 @@ def check_connection(form=None):
             errors.append(f'{label}: пустой ответ модели.')
         except ImportError:
             errors.append(f'{label}: установите зависимости из requirements.txt.')
+        except ConnectionError as exc:
+            errors.append(f'{label}: сервер не запущен и не найден (установите Ollama с ollama.com).')
+        except LookupError:
+            errors.append(f'{label}: модель {model} не установлена. Выполните: ollama pull {model}')
         except Exception as exc:
             # Ответ сервера и текст исключения могут содержать ключ.
             status = getattr(exc, 'status_code', None) or getattr(exc, 'code', None)

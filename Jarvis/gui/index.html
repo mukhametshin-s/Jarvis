@@ -581,8 +581,8 @@
             <input type="text" id="cfgOllamaUrl" class="form-input" value="http://localhost:11434/v1">
         </div>
         <div class="form-group">
-            <label class="form-label">Модель Ollama (для RTX 3050 4GB):</label>
-            <input type="text" id="cfgOllamaModel" class="form-input" value="qwen2.5:3b">
+            <label class="form-label">Модель Ollama (Jarvis сам запускает сервер):</label>
+            <input type="text" id="cfgOllamaModel" class="form-input" value="qwen3:8b">
         </div>
 
         <!-- Секция Голос и Микрофон -->
@@ -926,7 +926,7 @@
                         document.getElementById('cfgOpenRouterKey').value = data.openrouter_api_key || '';
                         document.getElementById('cfgOpenRouterModel').value = data.openrouter_model || 'meta-llama/llama-3.3-70b-instruct';
                         document.getElementById('cfgOllamaUrl').value = data.ollama_url || 'http://localhost:11434/v1';
-                        document.getElementById('cfgOllamaModel').value = data.ollama_model || 'qwen2.5:3b';
+                        document.getElementById('cfgOllamaModel').value = data.ollama_model || 'qwen3:8b';
                         if (data.microphone_index !== undefined && data.microphone_index !== null) {
                             micSelect.value = String(data.microphone_index);
                         }

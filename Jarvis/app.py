@@ -218,7 +218,7 @@ class JarvisJsApi:
             "openrouter_api_key": settings.get("openrouter_api_key", ""),
             "openrouter_model": settings.get("openrouter_model", "meta-llama/llama-3.3-70b-instruct"),
             "ollama_url": settings.get("ollama_url", "http://localhost:11434/v1"),
-            "ollama_model": settings.get("ollama_model", "qwen2.5:3b"),
+            "ollama_model": settings.get("ollama_model", "qwen3:8b"),
             "microphone_index": settings.get("microphone_index", None),
             "speech_rate": settings.get("speech_rate", 185),
             "voice_profile": settings.get("voice_profile", "jarvis"),
@@ -509,6 +509,14 @@ def main():
     )
 
     active_window.events.loaded += lambda: print("✅ Интерфейс загружен.")
+
+    # Фоновый автозапуск Ollama, если она выбрана провайдером
+    try:
+        from config import load_settings
+        from assistant.ollama_manager import warm_up_async
+        warm_up_async(load_settings())
+    except Exception:
+        traceback.print_exc()
 
     # Запускаем иконку в системном трее
     _start_tray_icon(api)
