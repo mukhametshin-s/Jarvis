@@ -28,9 +28,15 @@ def _root_url(openai_url: str) -> str:
 
 
 def _probe_root(openai_url: str) -> str:
-    """Адрес для проверки: localhost заменяем на 127.0.0.1, чтобы не ждать IPv6 (::1)."""
-    root = _root_url(openai_url)
-    return root.replace("//localhost", "//127.0.0.1", 1) if is_local(openai_url) else root
+    """Адрес для проверки: localhost/0.0.0.0/::1 заменяем на 127.0.0.1.
+
+    Так не приходится ждать IPv6 (::1), а к 0.0.0.0 на Windows подключиться нельзя.
+    """
+    if not is_local(openai_url):
+        return _root_url(openai_url)
+    parsed = urlparse(openai_url or "http://localhost:11434/v1")
+    port = parsed.port or 11434
+    return f"{parsed.scheme or 'http'}://127.0.0.1:{port}"
 
 
 def is_local(openai_url: str) -> bool:
@@ -94,6 +100,24 @@ def find_executable():
     return None
 
 
+def find_tray_executable(server_exe=None):
+    """Ищет «ollama app.exe» (трей-приложение Ollama для Windows) рядом с ollama.exe."""
+    folders = []
+    if server_exe:
+        folders.append(Path(server_exe).parent)
+    for var, sub in (("LOCALAPPDATA", r"Programs\Ollama"),
+                     ("ProgramFiles", "Ollama"),
+                     ("ProgramFiles(x86)", "Ollama")):
+        base = os.environ.get(var)
+        if base:
+            folders.append(Path(base) / sub)
+    for folder in folders:
+        exe = folder / "ollama app.exe"
+        if exe.is_file():
+            return str(exe)
+    return None
+
+
 def _child_env(openai_url: str) -> dict:
     """Окружение для ollama.exe без следов PyInstaller.
 
@@ -126,14 +150,104 @@ def _log_path():
     return folder / "ollama-serve.log"
 
 
+_last_error = ""
+_PORT_BUSY_RE = re.compile(r"address already in use|only one usage|bind:|порт", re.IGNORECASE)
+
+
+def last_error() -> str:
+    """Причина последнего неудачного запуска (для показа пользователю)."""
+    return _last_error
+
+
+def _set_error(text: str) -> None:
+    global _last_error
+    _last_error = text
+    if text:
+        print(f"⚠️ {text}")
+
+
+def _log_size(log_path) -> int:
+    try:
+        return log_path.stat().st_size if log_path else 0
+    except OSError:
+        return 0
+
+
+def _log_tail(log_path, offset: int = 0, limit: int = 600) -> str:
+    """Последние строки журнала `ollama serve`, записанные после смещения offset."""
+    if not log_path:
+        return ""
+    try:
+        with open(log_path, "rb") as fh:
+            fh.seek(offset)
+            data = fh.read().decode("utf-8", "replace").strip()
+    except OSError:
+        return ""
+    return data[-limit:]
+
+
+def _spawn(cmd: list, openai_url: str, log_path, variant: int = 0):
+    """Запускает процесс Ollama. variant 0: CREATE_NO_WINDOW; 1: STARTUPINFO SW_HIDE."""
+    log_file = None
+    try:
+        log_file = open(log_path, "ab") if log_path else None
+    except OSError:
+        log_file = None
+    out = log_file or subprocess.DEVNULL
+    kwargs = {"stdin": subprocess.DEVNULL, "stdout": out, "stderr": subprocess.STDOUT,
+              "env": _child_env(openai_url), "cwd": str(Path(cmd[0]).parent)}
+    if sys.platform == "win32":
+        if variant == 0:
+            # Только CREATE_NO_WINDOW: со скрытой консолью дочерние процессы Ollama
+            # (runner) не открывают окна. DETACHED_PROCESS давал мигающие окна и сбои.
+            kwargs["creationflags"] = (subprocess.CREATE_NO_WINDOW
+                                       | subprocess.CREATE_NEW_PROCESS_GROUP)
+        else:
+            startup = subprocess.STARTUPINFO()
+            startup.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+            startup.wShowWindow = 0  # SW_HIDE
+            kwargs["startupinfo"] = startup
+            kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
+    else:
+        kwargs["start_new_session"] = True
+    try:
+        return subprocess.Popen(cmd, **kwargs)
+    finally:
+        if log_file:
+            log_file.close()
+
+
+def _wait_for_server(proc, openai_url: str, timeout: float, log_path=None, offset: int = 0):
+    """Ждёт ответа сервера. Возвращает 'ok', 'exited' (процесс завершился) или 'timeout'."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if is_running(openai_url):
+            return "ok"
+        code = proc.poll() if hasattr(proc, "poll") else None
+        if isinstance(code, int):
+            # `ollama serve` завершился: порт занят (Ollama уже стартует из трея) или сбой.
+            # Трей-версия может отвечать не сразу, поэтому ждём дольше, а не сдаёмся через секунду.
+            busy = bool(_PORT_BUSY_RE.search(_log_tail(log_path, offset)))
+            grace = min(deadline, time.monotonic() + (30.0 if busy or code == 0 else 6.0))
+            while time.monotonic() < grace:
+                if is_running(openai_url):
+                    return "ok"
+                time.sleep(0.5)
+            return "exited"
+        time.sleep(0.5)
+    return "timeout"
+
+
 def ensure_running(openai_url: str, wait: float = 45.0) -> bool:
     """Гарантирует, что локальный сервер Ollama отвечает. Возвращает True при успехе.
 
     Для удалённых адресов ничего не запускается: только проверка доступности.
+    При неудаче причина доступна через last_error().
     """
     if is_running(openai_url):
         return True
     if not is_local(openai_url):
+        _set_error("Удалённый сервер Ollama не отвечает. Проверьте адрес в настройках.")
         return False
 
     with _start_lock:
@@ -141,50 +255,45 @@ def ensure_running(openai_url: str, wait: float = 45.0) -> bool:
             return True
         exe = find_executable()
         if not exe:
-            print("⚠️ Ollama не найдена. Установите её с https://ollama.com/download")
+            _set_error("Ollama не найдена. Установите её с https://ollama.com/download")
             return False
         print(f"▶ Запускаю Ollama: {exe}")
-        log_file = None
         log_path = _log_path()
-        try:
-            log_file = open(log_path, "ab") if log_path else None
-        except OSError:
-            log_file = None
-        out = log_file or subprocess.DEVNULL
-        kwargs = {"stdin": subprocess.DEVNULL, "stdout": out, "stderr": subprocess.STDOUT,
-                  "env": _child_env(openai_url), "cwd": str(Path(exe).parent)}
-        if sys.platform == "win32":
-            # Только CREATE_NO_WINDOW: со скрытой консолью дочерние процессы Ollama
-            # (runner) не открывают окна. DETACHED_PROCESS давал мигающие окна и сбои.
-            kwargs["creationflags"] = (subprocess.CREATE_NO_WINDOW
-                                       | subprocess.CREATE_NEW_PROCESS_GROUP)
-        else:
-            kwargs["start_new_session"] = True
-        try:
-            proc = subprocess.Popen([exe, "serve"], **kwargs)
-        except OSError as exc:
-            print(f"⚠️ Не удалось запустить Ollama: {exc}")
-            return False
-        finally:
-            if log_file:
-                log_file.close()
 
-        deadline = time.monotonic() + wait
-        while time.monotonic() < deadline:
-            if is_running(openai_url):
+        # Порядок попыток: serve (скрытое окно), serve (STARTUPINFO), трей-приложение.
+        attempts = [([exe, "serve"], 0)]
+        if sys.platform == "win32":
+            attempts.append(([exe, "serve"], 1))
+            tray = find_tray_executable(exe)
+            if tray:
+                attempts.append(([tray], 0))
+
+        details = ""
+        for cmd, variant in attempts:
+            offset = _log_size(log_path)
+            try:
+                proc = _spawn(cmd, openai_url, log_path, variant)
+            except OSError as exc:
+                details = f"{Path(cmd[0]).name}: {exc}"
+                print(f"⚠️ Не удалось запустить {details}")
+                continue
+            result = _wait_for_server(proc, openai_url, wait, log_path, offset)
+            if result == "ok":
                 print("✅ Ollama запущена.")
+                _set_error("")
                 return True
-            code = proc.poll() if hasattr(proc, "poll") else None
-            if isinstance(code, int):
-                # `ollama serve` завершился: порт занят (Ollama уже запускается из трея) или сбой.
-                time.sleep(1.5)
-                if is_running(openai_url):
-                    print("✅ Ollama запущена.")
-                    return True
-                print(f"⚠️ ollama serve завершился с кодом {code}. Подробности: {log_path}")
+            tail = _log_tail(log_path, offset)
+            if result == "timeout":
+                # Процесс жив, но не отвечает: повторные запуски только создадут дубли.
+                _set_error(f"Ollama запущена, но не отвечает (подробности: {log_path})."
+                           + (f" {tail}" if tail else ""))
                 return False
-            time.sleep(0.5)
-        print(f"⚠️ Ollama не ответила после запуска. Подробности: {log_path}")
+            code = proc.poll() if hasattr(proc, "poll") else None
+            details = f"{Path(cmd[0]).name} завершился с кодом {code}" + (f": {tail}" if tail else "")
+            print(f"⚠️ {details}")
+
+        _set_error(f"Не удалось запустить Ollama ({details or 'неизвестная ошибка'}). "
+                   f"Журнал: {log_path}")
         return False
 
 

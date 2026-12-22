@@ -133,7 +133,7 @@ class UniversalAIBrain:
         model = settings.get("ollama_model", "qwen3:8b")
         # Сервер Ollama запускается автоматически, если он локальный и ещё не работает.
         if not ollama_manager.ensure_running(url):
-            print("⚠️ Ollama недоступна: не найдена или не запустилась.")
+            print("⚠️ Ollama недоступна:", ollama_manager.last_error() or "не найдена или не запустилась.")
             return None
         if not ollama_manager.has_model(url, model):
             print(f"⚠️ Модель {model} не установлена. Выполните в PowerShell: ollama pull {model}")
