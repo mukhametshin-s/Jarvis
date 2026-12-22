@@ -17,3 +17,7 @@ __pycache__/
 .idea/
 .DS_Store
 Thumbs.db
+
+# Installers are built by CI and published as GitHub Releases
+*.exe
+*.exe.sha256
