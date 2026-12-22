@@ -76,12 +76,39 @@ def find_app_shortcuts(app_name):
     ]
 
 
-def find_system_command(app_name):
-    """Ищет исполняемую команду через PATH Windows."""
-    candidates = [app_name.strip()]
+# Системные программы, которые разрешено запускать по имени команды (имя -> команда в PATH).
+SYSTEM_COMMAND_ALIASES = {
+    "paint": "mspaint",
+    "\u0431\u043b\u043e\u043a\u043d\u043e\u0442": "notepad",
+    "\u043a\u0430\u043b\u044c\u043a\u0443\u043b\u044f\u0442\u043e\u0440": "calc",
+    "\u043f\u0440\u043e\u0432\u043e\u0434\u043d\u0438\u043a": "explorer",
+    "\u043a\u043e\u043c\u0430\u043d\u0434\u043d\u0430\u044f\u0441\u0442\u0440\u043e\u043a\u0430": "cmd",
+    "\u0434\u0438\u0441\u043f\u0435\u0442\u0447\u0435\u0440\u0437\u0430\u0434\u0430\u0447": "taskmgr",
+}
 
-    if not app_name.lower().endswith(".exe"):
-        candidates.append(app_name.strip() + ".exe")
+# Известные приложения, запускаемые через shell: (Microsoft Store и т.п.).
+SHELL_ALIASES = {
+    "telegram": "shell:AppsFolder\\TelegramMessengerLLP.TelegramDesktop_t4vj0pshhgkwm!Telegram.TelegramDesktop.Store",
+}
+
+_PATH_CHARS = ("\\", "/", ":")
+
+
+def find_system_command(app_name):
+    """
+    Ищет исполняемую команду через PATH Windows.
+    Принимает только имя команды: пути и диски (\\ / :) отклоняются,
+    чтобы голосовая команда не запускала произвольный файл.
+    """
+    name = str(app_name or "").strip()
+
+    if not name or any(char in name for char in _PATH_CHARS):
+        return None
+
+    candidates = [name]
+
+    if not name.lower().endswith(".exe"):
+        candidates.append(name + ".exe")
 
     for candidate in candidates:
         path = shutil.which(candidate)
@@ -95,32 +122,41 @@ def find_system_command(app_name):
 def launch_from_start_menu(app_name):
     """
     Ищет и запускает приложение.
-    Сначала проверяет ярлыки, затем системные команды.
+    По системной команде запускаются только известные aliases
+    (SYSTEM_COMMAND_ALIASES), всё остальное — только ярлыки меню Пуск.
     """
-    aliases = {
-        "paint": "mspaint",
-        "\u0431\u043b\u043e\u043a\u043d\u043e\u0442": "notepad",
-        "\u043a\u0430\u043b\u044c\u043a\u0443\u043b\u044f\u0442\u043e\u0440": "C:\\Windows\\System32\\calc.exe",
-        "\u043f\u0440\u043e\u0432\u043e\u0434\u043d\u0438\u043a": "C:\\Windows\\explorer.exe",
-        "\u043a\u043e\u043c\u0430\u043d\u0434\u043d\u0430\u044f\u0441\u0442\u0440\u043e\u043a\u0430": "cmd",
-        "\u0434\u0438\u0441\u043f\u0435\u0442\u0447\u0435\u0440\u0437\u0430\u0434\u0430\u0447": "taskmgr",
-        "telegram": "shell:AppsFolder\\TelegramMessengerLLP.TelegramDesktop_t4vj0pshhgkwm!Telegram.TelegramDesktop.Store",
-    }
-
     query = normalize_name(app_name)
-    search_name = aliases.get(query, app_name)
 
-    # 1. Поиск ярлыков в меню Пуск.
-    # 1. Поиск ярлыков в меню Пуск.
-    if search_name.startswith("shell:"):
+    # 1. Известные приложения Microsoft Store.
+    shell_target = SHELL_ALIASES.get(query)
+
+    if shell_target:
         try:
-            os.startfile(search_name)
+            os.startfile(shell_target)
             return "launched", app_name, []
         except OSError as error:
             print("Ошибка запуска приложения:", error)
             return "error", None, []
 
-    matches = [] if "\\" in search_name else find_app_shortcuts(search_name)
+    # 2. Известные системные программы: сначала команда из PATH (нечёткий поиск
+    #    по ярлыкам мог бы подхватить посторонний «calc» или «cmder»).
+    system_command = SYSTEM_COMMAND_ALIASES.get(query)
+
+    if system_command:
+        executable = find_system_command(system_command)
+
+        if executable:
+            try:
+                subprocess.Popen([executable])
+                return "launched", Path(executable).stem, []
+
+            except OSError as error:
+                print("Ошибка запуска приложения:", error)
+                return "error", None, []
+
+    # 3. Остальное — только ярлыки меню Пуск.
+    matches = find_app_shortcuts(system_command or app_name)
+
     if len(matches) > 1:
         names = [shortcut.stem for shortcut in matches]
         return "ambiguous", None, names
@@ -134,18 +170,6 @@ def launch_from_start_menu(app_name):
 
         except OSError as error:
             print("Ошибка запуска ярлыка:", error)
-            return "error", None, []
-
-    # 2. Поиск системной команды.
-    executable = find_system_command(search_name)
-
-    if executable:
-        try:
-            subprocess.Popen([executable])
-            return "launched", Path(executable).stem, []
-
-        except OSError as error:
-            print("Ошибка запуска приложения:", error)
             return "error", None, []
 
     return "not_found", None, []

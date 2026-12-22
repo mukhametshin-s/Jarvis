@@ -1,7 +1,7 @@
 import json
 from datetime import datetime
 
-from config import CONFIG_DIR
+from config import CONFIG_DIR, atomic_write_json, backup_broken_file, locked
 
 
 SHORT_TERM_FILE = CONFIG_DIR / "dialog_history.json"
@@ -28,26 +28,30 @@ class MemoryManager:
         CONFIG_DIR.mkdir(parents=True, exist_ok=True)
         self._ensure_memory_files()
 
+    @locked
     def _ensure_memory_files(self):
         if not LONG_TERM_FILE.exists():
             self._save_json(LONG_TERM_FILE, DEFAULT_LONG_TERM_MEMORY)
         if not SHORT_TERM_FILE.exists():
             self._save_json(SHORT_TERM_FILE, [])
 
+    @locked
     def _load_json(self, file_path, default):
         try:
             if file_path.exists():
                 with open(file_path, "r", encoding="utf-8") as f:
                     return json.load(f)
+        except ValueError as e:
+            # Битый JSON: следующее сохранение иначе затёрло бы его бесследно.
+            print(f"⚠️ Ошибка чтения {file_path.name}: {e}")
+            backup_broken_file(file_path)
         except Exception as e:
             print(f"⚠️ Ошибка чтения {file_path.name}: {e}")
         return default
 
     def _save_json(self, file_path, data):
         try:
-            CONFIG_DIR.mkdir(parents=True, exist_ok=True)
-            with open(file_path, "w", encoding="utf-8") as f:
-                json.dump(data, f, ensure_ascii=False, indent=2)
+            atomic_write_json(file_path, data, indent=2)
         except Exception as e:
             print(f"⚠️ Ошибка сохранения {file_path.name}: {e}")
 
@@ -63,6 +67,7 @@ class MemoryManager:
         return [m for m in history if isinstance(m, dict)
                 and m.get("role") in ("assistant", "user") and isinstance(m.get("content"), str)]
 
+    @locked
     def add_message(self, role: str, content: str):
         """Добавляет реплику пользователя или ассистента в краткосрочную память."""
         content = str(content or "").strip()
@@ -102,6 +107,7 @@ class MemoryManager:
                 data[section] = {}
         return data
 
+    @locked
     def remember_fact(self, category: str, key: str, value: str) -> str:
         """
         Сохраняет или обновляет важный факт о пользователе.
@@ -124,6 +130,7 @@ class MemoryManager:
         print(f"🧠 Запомнен факт [{category}] -> {key}: {value}")
         return f"Я запомнила: {key} — {value}."
 
+    @locked
     def forget_fact(self, key_query: str) -> str:
         """Удаляет факт из долгосрочной памяти по названию или части слова."""
         key_query = key_query.lower().strip()

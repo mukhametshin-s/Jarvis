@@ -1,9 +1,13 @@
 from pathlib import Path
+import functools
 import json
 import math
 import os
 import sys
 import re
+import tempfile
+import threading
+from urllib.parse import urlparse
 
 for _stream in (sys.stdout, sys.stderr):
     if _stream is not None and hasattr(_stream, "reconfigure"):
@@ -62,6 +66,58 @@ SETTINGS_FILE = CONFIG_DIR / "settings.json"
 TASKS_FILE = CONFIG_DIR / "tasks.json"
 
 
+# Общая блокировка JSON-файлов (настройки, задачи, память): запись из нескольких потоков
+# (голосовой цикл, GUI, таймеры) не должна перемешиваться. RLock — read-modify-write
+# вложенных вызовов не блокирует сам себя.
+FILE_LOCK = threading.RLock()
+
+
+def locked(func):
+    """Выполняет функцию под общей блокировкой FILE_LOCK."""
+    @functools.wraps(func)
+    def wrapper(*args, **kwargs):
+        with FILE_LOCK:
+            return func(*args, **kwargs)
+    return wrapper
+
+
+def atomic_write_json(path, data, indent=4):
+    """Пишет JSON во временный файл в той же папке и атомарно подменяет им целевой.
+
+    Обрыв записи (сбой питания, закрытие процесса) не оставляет наполовину
+    записанный файл: остаётся либо старая, либо новая версия целиком.
+    """
+    path = Path(path)
+    with FILE_LOCK:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=path.name + ".", suffix=".tmp")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as file:
+                json.dump(data, file, ensure_ascii=False, indent=indent)
+                file.flush()
+                os.fsync(file.fileno())
+            os.replace(tmp_name, path)
+        except BaseException:
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
+            raise
+
+
+def backup_broken_file(path):
+    """Битый JSON не стираем, а сохраняем рядом как <имя>.bak."""
+    path = Path(path)
+    backup = path.with_name(path.name + ".bak")
+    with FILE_LOCK:
+        try:
+            os.replace(path, backup)
+        except OSError:
+            return None
+    print(f"⚠️ Файл {path.name} повреждён, копия сохранена: {backup}")
+    return backup
+
+
 DEFAULT_SETTINGS = {
     "assistant_name": "Пятница",
     "language": "ru-RU",
@@ -89,6 +145,7 @@ DEFAULT_SETTINGS = {
 }
 
 
+@locked
 def ensure_config():
     CONFIG_DIR.mkdir(
         parents=True,
@@ -96,17 +153,7 @@ def ensure_config():
     )
 
     if not SETTINGS_FILE.exists():
-        with open(
-            SETTINGS_FILE,
-            "w",
-            encoding="utf-8"
-        ) as file:
-            json.dump(
-                DEFAULT_SETTINGS,
-                file,
-                ensure_ascii=False,
-                indent=4
-            )
+        atomic_write_json(SETTINGS_FILE, DEFAULT_SETTINGS)
 
 
 def _same_kind(value, default):
@@ -133,6 +180,7 @@ def _backup_broken_settings():
         print(f"⚠️ Файл настроек повреждён, копия сохранена: {backup}")
 
 
+@locked
 def load_settings():
     ensure_config()
 
@@ -168,24 +216,119 @@ def load_settings():
 
 
 def save_settings(settings):
-    CONFIG_DIR.mkdir(
-        parents=True,
-        exist_ok=True
-    )
-
-    with open(
-        SETTINGS_FILE,
-        "w",
-        encoding="utf-8"
-    ) as file:
-        json.dump(
-            settings,
-            file,
-            ensure_ascii=False,
-            indent=4
-        )
+    atomic_write_json(SETTINGS_FILE, settings)
 
 
+# ---------------------------------------------------------
+# Настройки, которые разрешено менять из окна интерфейса (JS).
+# Всё остальное из запроса отбрасывается.
+# ---------------------------------------------------------
+
+AI_PROVIDERS = ("auto", "gemini", "openrouter", "ollama")
+VOICE_PROFILES = ("jarvis", "pavel", "default")
+_MAX_TEXT = 512
+
+
+def _clean_text(value, max_len=_MAX_TEXT, allow_empty=True):
+    if not isinstance(value, str):
+        raise ValueError("ожидается строка")
+    value = value.strip()
+    if len(value) > max_len:
+        raise ValueError("слишком длинное значение")
+    if any(ord(ch) < 32 for ch in value):
+        raise ValueError("недопустимые символы")
+    if not value and not allow_empty:
+        raise ValueError("значение не может быть пустым")
+    return value
+
+
+def _clean_int(value, low, high):
+    if isinstance(value, bool):
+        raise ValueError("ожидается число")
+    if isinstance(value, float):
+        if not value.is_integer():
+            raise ValueError("ожидается целое число")
+        value = int(value)
+    elif isinstance(value, str):
+        try:
+            value = int(value.strip())
+        except ValueError:
+            raise ValueError("ожидается целое число") from None
+    elif not isinstance(value, int):
+        raise ValueError("ожидается число")
+    if not low <= value <= high:
+        raise ValueError(f"допустимо от {low} до {high}")
+    return value
+
+
+def _clean_choice(value, choices):
+    value = _clean_text(value, 32, allow_empty=False).lower()
+    if value not in choices:
+        raise ValueError("недопустимый вариант")
+    return value
+
+
+def _clean_bool(value):
+    if not isinstance(value, bool):
+        raise ValueError("ожидается true/false")
+    return value
+
+
+def _clean_url(value):
+    value = _clean_text(value, 200, allow_empty=False)
+    parsed = urlparse(value)
+    try:
+        parsed.port
+    except ValueError:
+        raise ValueError("некорректный порт") from None
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        raise ValueError("нужен адрес вида http://localhost:11434/v1")
+    return value
+
+
+def _clean_microphone(value):
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return None
+    return _clean_int(value, 0, 1000)
+
+
+SETTINGS_VALIDATORS = {
+    "ai_provider": lambda v: _clean_choice(v, AI_PROVIDERS),
+    "gemini_api_key": _clean_text,
+    "gemini_model": lambda v: _clean_text(v, 200),
+    "openrouter_api_key": _clean_text,
+    "openrouter_model": lambda v: _clean_text(v, 200),
+    "ollama_url": _clean_url,
+    "ollama_model": lambda v: _clean_text(v, 200),
+    "microphone_index": _clean_microphone,
+    "speech_rate": lambda v: _clean_int(v, 50, 400),
+    "voice_profile": lambda v: _clean_choice(v, VOICE_PROFILES),
+    "voice_responses": _clean_bool,
+    "wake_word": lambda v: _clean_text(v, 50, allow_empty=False),
+}
+
+
+def sanitize_settings_update(data):
+    """Проверяет настройки, присланные из JS.
+
+    Возвращает (чистые_значения, ошибки). Ключи вне белого списка SETTINGS_VALIDATORS
+    молча отбрасываются, значения неверного типа попадают в ошибки: при любой
+    ошибке вызывающий код ничего не сохраняет.
+    """
+    clean, errors = {}, {}
+    if not isinstance(data, dict):
+        return clean, {"_": "Неверный формат данных."}
+    for key, validator in SETTINGS_VALIDATORS.items():
+        if key not in data:
+            continue
+        try:
+            clean[key] = validator(data[key])
+        except ValueError as exc:
+            errors[key] = str(exc)
+    return clean, errors
+
+
+@locked
 def load_tasks():
     CONFIG_DIR.mkdir(
         parents=True,
@@ -207,30 +350,17 @@ def load_tasks():
                 return []
             return [t for t in tasks if isinstance(t, dict) and isinstance(t.get("text"), str)]
 
-    except (
-        json.JSONDecodeError,
-        OSError
-    ):
+    except ValueError:
+        # Следующее сохранение иначе затёрло бы повреждённый файл.
+        backup_broken_file(TASKS_FILE)
+        return []
+
+    except OSError:
         return []
 
 
 def save_tasks(tasks):
-    CONFIG_DIR.mkdir(
-        parents=True,
-        exist_ok=True
-    )
-
-    with open(
-        TASKS_FILE,
-        "w",
-        encoding="utf-8"
-    ) as file:
-        json.dump(
-            tasks,
-            file,
-            ensure_ascii=False,
-            indent=4
-        )
+    atomic_write_json(TASKS_FILE, tasks)
 
 
 def wake_word():

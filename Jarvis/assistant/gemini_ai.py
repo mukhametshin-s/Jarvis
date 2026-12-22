@@ -18,6 +18,20 @@ SYSTEM_INSTRUCTION = """Ты — Пятница (Friday), персональны
 """
 
 
+AUTH_ERROR_CODES = (401, 403)
+AUTH_ERROR_STATUSES = ("UNAUTHENTICATED", "PERMISSION_DENIED")
+
+
+def is_auth_error(error) -> bool:
+    """Ошибка авторизации Gemini API: HTTP 401/403 (ключ неверен, отозван или без доступа)."""
+    for attr in ("code", "status_code"):
+        code = getattr(error, attr, None)
+        if isinstance(code, int) and not isinstance(code, bool) and code in AUTH_ERROR_CODES:
+            return True
+    status = getattr(error, "status", None)
+    return isinstance(status, str) and status.upper() in AUTH_ERROR_STATUSES
+
+
 class GeminiBrain:
     def __init__(self):
         self.client = None
@@ -99,10 +113,13 @@ class GeminiBrain:
             return final_text
         except Exception as e:
             print(f"⚠️ Ошибка вызова Gemini API: {e}")
-            try:
-                self._initialize()
-            except Exception:
-                pass
+            # Клиент и чат пересоздаются только при отказе в доступе (ключ могли заменить).
+            # Сеть, лимиты и прочие сбои историю чата стирать не должны.
+            if is_auth_error(e):
+                try:
+                    self._initialize()
+                except Exception:
+                    pass
             return None
 
 

@@ -23,7 +23,7 @@ import webview
 
 from assistant.listener import listen
 from app_version import __version__
-from config import wake_word, wake_command, load_settings, is_yes, LOG_FILE
+from config import wake_word, wake_command, load_settings, is_yes, sanitize_settings_update, LOG_FILE
 from assistant.speech import (
     speak,
     beep,
@@ -63,7 +63,26 @@ window_visible = True
 EXIT_WORDS = ["выключись", "заверши работу", "выход из программы", "закройся"]
 SLEEP_WORDS = ["отбой", "пока", "до свидания", "хватит", "спасибо пока", "спи", "усни"]
 INTERRUPT_WORDS = ["стоп", "стой", "замолчи", "молчи", "тихо", "погоди"]
-ACTIVE_TIMEOUT = load_settings()["active_timeout"]
+DEFAULT_ACTIVE_TIMEOUT = 15
+
+
+def get_active_timeout():
+    """Время ожидания команды в активном режиме; читается из настроек при каждом ожидании."""
+    try:
+        value = load_settings().get("active_timeout", DEFAULT_ACTIVE_TIMEOUT)
+    except Exception:
+        return DEFAULT_ACTIVE_TIMEOUT
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or value <= 0:
+        return DEFAULT_ACTIVE_TIMEOUT
+    return value
+
+
+def return_to_idle(message="Ожидаю команду..."):
+    """Сфера возвращается в режим ожидания, даже если после сбоя что-то ещё не работает."""
+    try:
+        update_ui_state("idle", message)
+    except Exception:
+        pass
 
 
 def shutdown_app():
@@ -196,8 +215,12 @@ class JarvisJsApi:
         threading.Thread(target=self._execute_text_command, args=(text,), daemon=True).start()
 
     def _execute_text_command(self, text: str):
-        with command_lock:
-            process_command(text, is_voice=False)
+        try:
+            with command_lock:
+                process_command(text, is_voice=False)
+        except Exception:
+            traceback.print_exc()
+            return_to_idle("Не удалось выполнить команду.")
 
     def get_dialog_history(self):
         """Возвращает историю недавних реплик для отображения в единой ленте диалога."""
@@ -238,33 +261,33 @@ class JarvisJsApi:
         return {"microphones": mics}
 
     def save_api_settings(self, new_data):
-        """Сохраняет измененные настройки API и звука и обновляет конфигурацию на лету."""
+        """Сохраняет измененные настройки API и звука и обновляет конфигурацию на лету.
+
+        Принимаются только ключи из белого списка config.sanitize_settings_update,
+        значения проверяются по типам; произвольные ключи из JS отбрасываются.
+        """
         from config import load_settings, save_settings
+        if not isinstance(new_data, dict):
+            return {"success": False, "error": "Неверный формат данных."}
+
+        clean, errors = sanitize_settings_update(new_data)
+        if errors:
+            fields = ", ".join(sorted(errors))
+            print(f"⚠️ Настройки не сохранены, неверные поля: {fields}")
+            return {"success": False, "error": f"Неверные значения полей: {fields}.", "fields": errors}
+
         settings = load_settings()
-        if isinstance(new_data, dict):
-            if "microphone_index" in new_data and new_data["microphone_index"] not in ("", None):
-                try:
-                    new_data["microphone_index"] = int(new_data["microphone_index"])
-                except (ValueError, TypeError):
-                    pass
-            if "speech_rate" in new_data:
-                try:
-                    new_data["speech_rate"] = int(new_data["speech_rate"])
-                except (ValueError, TypeError):
-                    pass
+        settings.update(clean)
+        save_settings(settings)
 
-            settings.update(new_data)
-            save_settings(settings)
+        try:
+            from assistant.gemini_ai import gemini_brain
+            gemini_brain._initialize()
+        except Exception:
+            pass
 
-            try:
-                from assistant.gemini_ai import gemini_brain
-                gemini_brain._initialize()
-            except Exception:
-                pass
-
-            print("💾 Настройки успешно сохранены из GUI.")
-            return {"success": True, "message": "Настройки успешно сохранены!"}
-        return {"success": False, "error": "Неверный формат данных."}
+        print("💾 Настройки успешно сохранены из GUI.")
+        return {"success": True, "message": "Настройки успешно сохранены!"}
 
     def test_api_connection(self, form=None):
         from assistant.connection import check_connection
@@ -272,7 +295,18 @@ class JarvisJsApi:
 
 
 def voice_loop():
-    """Основной рабочий поток распознавания речи и диалога."""
+    """Основной рабочий поток: исключение не убивает его, сфера возвращается в ожидание."""
+    while is_running:
+        try:
+            _voice_session()
+        except Exception:
+            traceback.print_exc()
+            return_to_idle("Произошла ошибка. Ожидаю команду...")
+            time.sleep(1.0)  # без паузы постоянная ошибка забила бы журнал
+
+
+def _voice_session():
+    """Распознавание речи и диалог (до выхода из программы или до первого сбоя)."""
     time.sleep(1.0)  # Даем окну загрузиться
     update_ui_state("idle", f"Система готова к работе. Скажите «{wake_word()}».")
 
@@ -315,7 +349,7 @@ def voice_loop():
                 break
 
             update_ui_state("listening", "Ожидаю голосовую команду...")
-            command = first_command or listen(timeout=ACTIVE_TIMEOUT)
+            command = first_command or listen(timeout=get_active_timeout())
             first_command = None
 
             if command_lock.locked():
@@ -401,6 +435,21 @@ def _start_tray_icon(api: JarvisJsApi):
 
 
 def process_command(command: str, is_voice: bool = False):
+    """Выполняет команду; любое исключение логируется, а сфера возвращается в ожидание."""
+    global pending_action
+    try:
+        _process_command(command, is_voice)
+    except Exception:
+        traceback.print_exc()
+        pending_action = None  # зависшее подтверждение не должно сработать на следующей фразе
+        try:
+            error_sound()
+        except Exception:
+            pass
+        return_to_idle("Не удалось выполнить команду.")
+
+
+def _process_command(command: str, is_voice: bool = False):
     """Обрабатывает фразу с приоритетом локальных команд, обновляя сферу."""
     global pending_action, pending_until
 

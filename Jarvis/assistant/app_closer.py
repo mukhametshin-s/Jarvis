@@ -1,4 +1,5 @@
 import ctypes
+import os
 import re
 
 import psutil
@@ -42,10 +43,33 @@ BLOCKED_PROCESSES = {
 }
 
 
+# Процессы самого ассистента и интерпретатора: закрытие «python» убило бы и Jarvis.
+SELF_PROCESSES = {
+    "jarvis",
+    "python",
+    "pythonw",
+}
+
+PROTECTED_PROCESSES = BLOCKED_PROCESSES | SELF_PROCESSES
+
+
 def normalize_name(name):
     name = str(name).lower().replace("ё", "е")
     name = re.sub(r"\.exe$", "", name)
     return re.sub(r"[^a-zа-я0-9]", "", name)
+
+
+def is_blocked_process(name):
+    """True для системных процессов, Jarvis и любого python (python3, python311, pythonw...)."""
+    normalized = normalize_name(name)
+
+    if not normalized:
+        return False
+
+    return (
+        normalized in PROTECTED_PROCESSES
+        or normalized.startswith(("python", "jarvis"))
+    )
 
 
 def get_process_names(app_name):
@@ -68,7 +92,7 @@ def close_app_window(app_name):
     if not process_names:
         return "not_found", []
 
-    if process_names & BLOCKED_PROCESSES:
+    if any(is_blocked_process(name) for name in process_names):
         return "blocked", []
 
     matching_pids = set()
@@ -129,3 +153,75 @@ def close_app_window(app_name):
         return "closed", closed_windows
 
     return "no_window", []
+
+
+def get_visible_window_pids():
+    """PID процессов, у которых есть хотя бы одно видимое окно верхнего уровня."""
+    user32 = ctypes.windll.user32
+    pids = set()
+
+    EnumWindowsProc = ctypes.WINFUNCTYPE(
+        ctypes.c_bool,
+        ctypes.c_void_p,
+        ctypes.c_void_p
+    )
+
+    def callback(hwnd, lparam):
+        if user32.IsWindowVisible(hwnd):
+            pid = ctypes.c_ulong()
+            user32.GetWindowThreadProcessId(
+                hwnd,
+                ctypes.byref(pid)
+            )
+            pids.add(pid.value)
+
+        return True
+
+    callback_ref = EnumWindowsProc(callback)
+    user32.EnumWindows(callback_ref, 0)
+
+    return pids
+
+
+def terminate_windowless_processes(app_name):
+    """
+    Завершает процессы приложения, у которых нет видимых окон
+    (свёрнутые в трей и фоновые). Процессы с окнами не трогает:
+    их закрывает close_app_window через WM_CLOSE.
+    Возвращает количество завершённых процессов.
+    """
+
+    process_names = get_process_names(app_name)
+
+    if not process_names:
+        return 0
+
+    if any(is_blocked_process(name) for name in process_names):
+        return 0
+
+    visible_pids = get_visible_window_pids()
+    own_pid = os.getpid()
+    terminated = 0
+
+    for process in psutil.process_iter(["pid", "name"]):
+        try:
+            process_name = process.info["name"] or ""
+
+            if normalize_name(process_name) not in process_names:
+                continue
+
+            if is_blocked_process(process_name):
+                continue
+
+            pid = process.info["pid"]
+
+            if pid == own_pid or pid in visible_pids:
+                continue
+
+            process.terminate()
+            terminated += 1
+
+        except (psutil.NoSuchProcess, psutil.AccessDenied):
+            continue
+
+    return terminated

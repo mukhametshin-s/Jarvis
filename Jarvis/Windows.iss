@@ -50,6 +50,8 @@ ru.OllamaFailed=Не удалось скачать Ollama. Jarvis установ
 en.OllamaFailed=Could not download Ollama. Jarvis will be installed; you can install Ollama later from https://ollama.com/download
 ru.InstallingOllama=Установка Ollama...
 en.InstallingOllama=Installing Ollama...
+ru.SignatureFailed=Подпись загруженного файла (%1) недействительна или принадлежит другому издателю. Файл не будет запущен. Установите программу вручную с официального сайта.
+en.SignatureFailed=The downloaded file (%1) has an invalid Authenticode signature or an unexpected publisher. It will not be run. Please install it manually from the official website.
 ru.DeleteData=Удалить также настройки, API-ключи, историю диалога и память Jarvis?%n%nПапка: %1
 en.DeleteData=Also delete Jarvis settings, API keys, dialog history and memory?%n%nFolder: %1
 
@@ -83,6 +85,33 @@ var
   DownloadPage: TDownloadWizardPage;
   WebView2Downloaded: Boolean;
   OllamaDownloaded: Boolean;
+
+function IsSignedBy(const FileName, Publisher: String): Boolean;
+var
+  SafeName, Params: String;
+  ResultCode: Integer;
+begin
+  { Authenticode-подпись скачанного файла должна быть действительной (Status = Valid)
+    и принадлежать ожидаемому издателю: подмена по пути в интернет не пройдёт. }
+  SafeName := FileName;
+  StringChangeEx(SafeName, '''', '''''', True);
+  Params := '-NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "' +
+    '$s = Get-AuthenticodeSignature -LiteralPath ''' + SafeName + '''; ' +
+    'if (($s.Status -eq ''Valid'') -and ($s.SignerCertificate.Subject -like ''*O=' + Publisher + '*'')) ' +
+    '{ exit 0 } else { exit 1 }"';
+  Result := FileExists(FileName) and
+    Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'), Params, '', SW_HIDE, ewWaitUntilTerminated, ResultCode) and
+    (ResultCode = 0);
+  if not Result then
+    Log('Authenticode check failed: ' + FileName);
+end;
+
+function VerifyDownloaded(const FileName, Publisher: String): Boolean;
+begin
+  Result := IsSignedBy(ExpandConstant('{tmp}\' + FileName), Publisher);
+  if not Result then
+    SuppressibleMsgBox(FmtMessage(CustomMessage('SignatureFailed'), [FileName]), mbError, MB_OK, IDOK);
+end;
 
 function RuntimeVersionValid(const Version: String): Boolean;
 begin
@@ -135,8 +164,8 @@ begin
   try
     try
       DownloadPage.Download;
-      WebView2Downloaded := NeedWebView2;
-      OllamaDownloaded := NeedOllama;
+      WebView2Downloaded := NeedWebView2 and VerifyDownloaded('MicrosoftEdgeWebview2Setup.exe', 'Microsoft Corporation');
+      OllamaDownloaded := NeedOllama and VerifyDownloaded('OllamaSetup.exe', 'Ollama Inc.');
     except
       if DownloadPage.AbortedByUser then
         Result := False
@@ -159,13 +188,14 @@ var
 begin
   if CurStep <> ssPostInstall then
     Exit;
-  if WebView2Downloaded then
+  { Подпись проверяется ещё раз прямо перед запуском: файл в {tmp} могли подменить после загрузки. }
+  if WebView2Downloaded and IsSignedBy(ExpandConstant('{tmp}\MicrosoftEdgeWebview2Setup.exe'), 'Microsoft Corporation') then
   begin
     WizardForm.StatusLabel.Caption := CustomMessage('InstallingWebView2');
     if not Exec(ExpandConstant('{tmp}\MicrosoftEdgeWebview2Setup.exe'), '/silent /install', '', SW_HIDE, ewWaitUntilTerminated, ResultCode) then
       Log('WebView2 setup could not be started');
   end;
-  if OllamaDownloaded then
+  if OllamaDownloaded and IsSignedBy(ExpandConstant('{tmp}\OllamaSetup.exe'), 'Ollama Inc.') then
   begin
     WizardForm.StatusLabel.Caption := CustomMessage('InstallingOllama');
     if not Exec(ExpandConstant('{tmp}\OllamaSetup.exe'), '/VERYSILENT /NORESTART', '', SW_HIDE, ewWaitUntilTerminated, ResultCode) then

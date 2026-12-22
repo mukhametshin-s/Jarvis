@@ -17,6 +17,14 @@ recognizer.phrase_threshold = 0.3
 
 # Событие немедленного прерывания прослушивания (например, при вводе текста или нажатии кнопок)
 listen_abort_event = threading.Event()
+# Прерывание имеет смысл только пока listen() работает; иначе оно «зависло» бы
+# в событии и без причины оборвало следующее прослушивание.
+_state_lock = threading.Lock()
+_listening = False
+
+# Микрофон создаётся не на каждый вызов listen(): sr.Microphone заново опрашивает PyAudio.
+_microphone_lock = threading.Lock()
+_microphone_cache = {}
 
 
 _last_audio_error = None
@@ -32,8 +40,34 @@ def report_audio_error(message):
 
 
 def abort_listening():
-    """Сигнал для немедленного выхода из listen() без задержек."""
-    listen_abort_event.set()
+    """Сигнал для немедленного выхода из активного listen() без задержек.
+
+    Если сейчас никто не слушает, сигнал игнорируется и следующий listen() не сбрасывается.
+    """
+    with _state_lock:
+        if _listening:
+            listen_abort_event.set()
+
+
+def get_microphone(device_index):
+    """Возвращает кэшированный микрофон для устройства (None — системный по умолчанию)."""
+    with _microphone_lock:
+        microphone = _microphone_cache.get(device_index)
+        if microphone is not None:
+            return microphone
+        try:
+            microphone = sr.Microphone(device_index=device_index)
+        except Exception as e:
+            report_audio_error(f"⚠️ Ошибка инициализации микрофона #{device_index}: {e}, использую системный по умолчанию.")
+            microphone = sr.Microphone()
+        _microphone_cache[device_index] = microphone
+        return microphone
+
+
+def reset_microphone():
+    """Забывает кэш микрофонов (после ошибки захвата устройство могло измениться)."""
+    with _microphone_lock:
+        _microphone_cache.clear()
 
 
 def check_keyboard_interrupt():
@@ -58,6 +92,19 @@ def listen(timeout=None, phrase_time_limit=None):
     Поддерживает мгновенную отмену через abort_listening() и не захватывает
     собственный голос ассистента из динамиков ноутбука.
     """
+    global _listening
+    with _state_lock:
+        _listening = True
+        listen_abort_event.clear()
+    try:
+        return _listen(timeout, phrase_time_limit)
+    finally:
+        with _state_lock:
+            _listening = False
+            listen_abort_event.clear()
+
+
+def _listen(timeout=None, phrase_time_limit=None):
     # Если ассистент сейчас говорит — ждем завершения речи, чтобы микрофон не ловил эхо
     while is_speaking():
         if check_keyboard_interrupt() or listen_abort_event.is_set():
@@ -87,15 +134,11 @@ def listen(timeout=None, phrase_time_limit=None):
     language = settings.get("language", "ru-RU")
 
     try:
-        microphone = sr.Microphone(device_index=microphone_index)
-    except Exception as e:
-        report_audio_error(f"⚠️ Ошибка инициализации микрофона #{microphone_index}: {e}, использую системный по умолчанию.")
-        try:
-            microphone = sr.Microphone()
-        except Exception as error:
-            report_audio_error(f"Микрофон недоступен: {error}")
-            listen_abort_event.wait(1)
-            return ""
+        microphone = get_microphone(microphone_index)
+    except Exception as error:
+        report_audio_error(f"Микрофон недоступен: {error}")
+        listen_abort_event.wait(1)
+        return ""
 
     report_audio_error(None)
     try:
@@ -106,7 +149,6 @@ def listen(timeout=None, phrase_time_limit=None):
 
             seconds_per_buffer = float(source.CHUNK) / source.SAMPLE_RATE
             pause_buffer_count = int(math.ceil(recognizer.pause_threshold / seconds_per_buffer))
-            int(math.ceil(recognizer.phrase_threshold / seconds_per_buffer))
             non_speaking_buffer_count = int(math.ceil(recognizer.non_speaking_duration / seconds_per_buffer))
 
             elapsed_time = 0
@@ -191,6 +233,7 @@ def listen(timeout=None, phrase_time_limit=None):
     except sr.WaitTimeoutError:
         return ""
     except Exception as e:
+        reset_microphone()
         report_audio_error(f"⚠️ Ошибка захвата звука: {e}")
         listen_abort_event.wait(1)
         return ""

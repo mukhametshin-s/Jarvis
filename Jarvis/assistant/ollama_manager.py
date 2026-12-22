@@ -16,9 +16,28 @@ _start_lock = threading.Lock()
 _THINK_RE = re.compile(r"<think>.*?</think>", re.DOTALL | re.IGNORECASE)
 # Обращения к локальному серверу не должны идти через системный прокси Windows.
 _OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-os.environ["NO_PROXY"] = ",".join(filter(None, [os.environ.get("NO_PROXY", ""),
-                                                "localhost,127.0.0.1,::1"]))
-os.environ["no_proxy"] = os.environ["NO_PROXY"]
+_NO_PROXY_HOSTS = "localhost,127.0.0.1,::1"
+LOG_MAX_BYTES = 1_000_000
+
+
+def _with_no_proxy(env: dict) -> dict:
+    """Добавляет localhost в NO_PROXY только в переданную копию окружения (os.environ не трогаем)."""
+    current = env.get("NO_PROXY") or env.get("no_proxy") or ""
+    env["NO_PROXY"] = env["no_proxy"] = ",".join(filter(None, [current, _NO_PROXY_HOSTS]))
+    return env
+
+
+def local_http_client(openai_url: str):
+    """HTTP-клиент openai без системных прокси для локального сервера Ollama (иначе None).
+
+    Заменяет прежнюю глобальную правку NO_PROXY: удалённые адреса и остальные
+    библиотеки продолжают работать через системный прокси.
+    """
+    if not is_local(openai_url):
+        return None
+    # DefaultHttpxClient из openai не привязан к конкретному пакету (httpx / httpx2).
+    from openai import DefaultHttpxClient
+    return DefaultHttpxClient(trust_env=False)
 
 
 def _root_url(openai_url: str) -> str:
@@ -131,6 +150,7 @@ def _child_env(openai_url: str) -> dict:
         parts = [p for p in env.get("PATH", "").split(os.pathsep)
                  if p and not os.path.normcase(os.path.abspath(p)).startswith(bundle_norm)]
         env["PATH"] = os.pathsep.join(parts)
+    _with_no_proxy(env)
     for key in list(env):
         if key.startswith(("_PYI", "_MEIPASS", "PYTHON")) or key in ("TCL_LIBRARY", "TK_LIBRARY"):
             env.pop(key, None)
@@ -148,6 +168,16 @@ def _log_path():
     except OSError:
         return None
     return folder / "ollama-serve.log"
+
+
+def _rotate_log(log_path, max_bytes: int = LOG_MAX_BYTES) -> None:
+    """Журнал `ollama serve` дописывается при каждом запуске: большой файл уходит в .old."""
+    if not log_path or _log_size(log_path) <= max_bytes:
+        return
+    try:
+        os.replace(log_path, Path(log_path).with_name(Path(log_path).name + ".old"))
+    except OSError:
+        pass
 
 
 _last_error = ""
@@ -259,6 +289,7 @@ def ensure_running(openai_url: str, wait: float = 45.0) -> bool:
             return False
         print(f"▶ Запускаю Ollama: {exe}")
         log_path = _log_path()
+        _rotate_log(log_path)
 
         # Порядок попыток: serve (скрытое окно), serve (STARTUPINFO), трей-приложение.
         attempts = [([exe, "serve"], 0)]

@@ -228,27 +228,35 @@ def is_speaking() -> bool:
     return voice_manager.is_speaking
 
 
+def _beep(frequency: int, duration: int):
+    """winsound.Beep бросает RuntimeError, если нет звукового устройства: звук не критичен."""
+    try:
+        winsound.Beep(frequency, duration)
+    except (RuntimeError, OSError) as exc:
+        print(f"⚠️ Не удалось воспроизвести сигнал: {exc}")
+
+
 def beep():
     settings = load_settings()
     if settings.get("command_sound", True):
-        winsound.Beep(1000, 100)
+        _beep(1000, 100)
 
 
 def activation_sound():
     settings = load_settings()
     if settings.get("startup_sound", False):
-        winsound.Beep(1200, 80)
-        winsound.Beep(1500, 100)
+        _beep(1200, 80)
+        _beep(1500, 100)
 
 
 def error_sound():
     settings = load_settings()
     if settings.get("error_sound", True):
-        winsound.Beep(500, 150)
+        _beep(500, 150)
 
 
 def shutdown_sound():
     settings = load_settings()
     if settings.get("shutdown_sound", True):
-        winsound.Beep(800, 100)
-        winsound.Beep(600, 120)
+        _beep(800, 100)
+        _beep(600, 120)

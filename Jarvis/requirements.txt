@@ -1,13 +1,13 @@
-SpeechRecognition
-PyAudio
-pyttsx3
-requests
-psutil
-Pillow
-pyinstaller
-google-genai
-pywebview
-openai
-pystray
-pywin32; sys_platform == "win32"
-audioop-lts; python_version >= "3.13"
+SpeechRecognition==3.18.0
+PyAudio==0.2.14
+pyttsx3==2.99
+requests==2.34.2
+psutil==7.2.2
+Pillow==13.0.0
+pyinstaller==6.22.3
+google-genai==3.12.0
+pywebview==6.2.1
+openai==3.74.1
+pystray==0.19.5
+pywin32==311; sys_platform == "win32"
+audioop-lts==0.2.2; python_version >= "3.13"

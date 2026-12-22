@@ -5,6 +5,11 @@ from config import load_settings
 from assistant.memory import memory_manager
 from assistant.tools import OPENAI_TOOLS_SCHEMA, TOOL_DISPATCHER
 
+# Таймауты (секунды) и число повторов HTTP-клиентов OpenAI-совместимых провайдеров.
+OPENROUTER_TIMEOUT = 30.0
+OLLAMA_TIMEOUT = 180.0  # первый запрос 8B-модели грузит её в память
+CLIENT_MAX_RETRIES = 1
+
 SYSTEM_PROMPT = """Ты — Пятница (Friday), персональный голосовой ассистент пользователя на компьютере Windows.
 Твоя цель — мгновенно и точно помогать пользователю: выполнять команды управления компьютером и отвечать на любые вопросы.
 Характер: умная, тактичная, лаконичная, слегка ироничная помощница (как Пятница Тони Старка).
@@ -112,16 +117,20 @@ class UniversalAIBrain:
 
         from openai import OpenAI
         model = settings.get("openrouter_model", "meta-llama/llama-3.3-70b-instruct")
-        client = OpenAI(
-            base_url="https://openrouter.ai/api/v1",
-            api_key=api_key,
-            default_headers={
-                "HTTP-Referer": "https://github.com/friday-assistant",
-                "X-Title": "Friday Voice Assistant",
-            },
-        )
         try:
-            return self._process_openai_compatible(client, model, user_text, max_tokens=250, save_history=save_history)
+            # with закрывает HTTP-соединения клиента после каждого запроса.
+            with OpenAI(
+                base_url="https://openrouter.ai/api/v1",
+                api_key=api_key,
+                timeout=OPENROUTER_TIMEOUT,
+                max_retries=CLIENT_MAX_RETRIES,
+                default_headers={
+                    "HTTP-Referer": "https://github.com/friday-assistant",
+                    "X-Title": "Friday Voice Assistant",
+                },
+            ) as client:
+                return self._process_openai_compatible(client, model, user_text, max_tokens=250,
+                                                       save_history=save_history)
         except Exception as e:
             print(f"⚠️ Ошибка OpenRouter: {e}")
             return None
@@ -139,11 +148,17 @@ class UniversalAIBrain:
             print(f"⚠️ Модель {model} не установлена. Выполните в PowerShell: ollama pull {model}")
             return None
         # Первый запрос 8B-модели грузит её в память, поэтому таймаут увеличен.
-        client = OpenAI(base_url=url, api_key="ollama", timeout=180.0)
         try:
-            return self._process_openai_compatible(client, model, user_text, max_tokens=300,
-                                                   save_history=save_history,
-                                                   no_think=ollama_manager.is_qwen3(model))
+            # Локальный сервер — мимо системного прокси, без глобальной правки NO_PROXY.
+            extra = {}
+            http_client = ollama_manager.local_http_client(url)
+            if http_client is not None:
+                extra["http_client"] = http_client
+            with OpenAI(base_url=url, api_key="ollama", timeout=OLLAMA_TIMEOUT,
+                        max_retries=CLIENT_MAX_RETRIES, **extra) as client:
+                return self._process_openai_compatible(client, model, user_text, max_tokens=300,
+                                                       save_history=save_history,
+                                                       no_think=ollama_manager.is_qwen3(model))
         except Exception as e:
             print(f"⚠️ Ошибка Ollama (проверьте, запущена ли программа Ollama): {e}")
             return None

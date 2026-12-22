@@ -1,4 +1,10 @@
 from assistant.app_launcher import launch_from_start_menu
+from assistant.app_closer import (
+    close_app_window,
+    is_blocked_process,
+    normalize_name as normalize_process_name,
+    terminate_windowless_processes,
+)
 import ast
 import ctypes
 import math
@@ -537,6 +543,12 @@ APP_ALIASES = {
     "dota2": [
         "dota2"
     ]
+}
+
+
+# Общие названия браузера: закрывается один браузер, а не все сразу.
+GENERIC_BROWSER_NAMES = {
+    "браузер",
 }
 
 
@@ -1704,8 +1716,10 @@ def get_help_for_topic(topic):
         + "."
     )
 
-    # =====================================================
-    # УНИВЕРСАЛЬНЫЙ ЗАПУСК ПРИЛОЖЕНИЙ
+# =========================================================
+# ПРОЦЕССЫ ПРИЛОЖЕНИЙ И ЗАКРЫТИЕ
+# =========================================================
+
 def get_process_names_for_app(
     app_name
 ):
@@ -1746,15 +1760,10 @@ def get_process_names_for_app(
     return processes
 
 
-def close_app(app_name):
+def _running_process_stems():
+    """Нормализованные имена запущенных процессов (без .exe)."""
 
-    processes = (
-        get_process_names_for_app(
-            app_name
-        )
-    )
-
-    closed = False
+    running = set()
 
     for process in psutil.process_iter(
         ["pid", "name"]
@@ -1762,16 +1771,12 @@ def close_app(app_name):
 
         try:
 
-            name = (
-                process.info["name"]
-                or ""
-            ).lower()
-
-            if name in processes:
-
-                process.terminate()
-
-                closed = True
+            running.add(
+                normalize_process_name(
+                    process.info["name"]
+                    or ""
+                )
+            )
 
         except (
             psutil.NoSuchProcess,
@@ -1779,6 +1784,108 @@ def close_app(app_name):
         ):
 
             continue
+
+    return running
+
+
+def _close_targets(app_name):
+    """
+    Имена процессов, которые нужно закрыть, без дублей и без .exe.
+    Для «браузер» (несколько разных браузеров) выбирается один:
+    первый из запущенных в порядке KNOWN_PROCESSES.
+    """
+
+    targets = []
+
+    for name in get_process_names_for_app(
+        app_name
+    ):
+
+        stem = normalize_process_name(
+            name
+        )
+
+        if stem and stem not in targets:
+
+            targets.append(
+                stem
+            )
+
+    if (
+        normalize_text(app_name) in GENERIC_BROWSER_NAMES
+        and len(targets) > 1
+    ):
+
+        running = _running_process_stems()
+
+        for stem in targets:
+
+            if stem in running:
+
+                return [stem]
+
+        return []
+
+    return targets
+
+
+def close_app(app_name):
+    """
+    Мягко закрывает приложение: WM_CLOSE окнам через app_closer.close_app_window.
+    Системные процессы, Jarvis и python не трогает никогда.
+    Принудительное завершение — только для процессов без видимых окон.
+    Возвращает True, если что-то было закрыто.
+    """
+
+    targets = _close_targets(
+        app_name
+    )
+
+    if not targets:
+
+        return False
+
+    if any(
+        is_blocked_process(stem)
+        for stem in targets
+    ):
+
+        return False
+
+    closed = False
+
+    try:
+
+        for stem in targets:
+
+            status, _ = close_app_window(
+                stem
+            )
+
+            if status == "closed":
+
+                closed = True
+
+            elif status == "no_window":
+
+                if terminate_windowless_processes(
+                    stem
+                ):
+
+                    closed = True
+
+    except (
+        AttributeError,
+        OSError
+    ) as error:
+
+        # Нет Windows API (ctypes.windll) или доступ запрещён.
+        print(
+            "Ошибка закрытия приложения:",
+            error
+        )
+
+        return False
 
     return closed
 

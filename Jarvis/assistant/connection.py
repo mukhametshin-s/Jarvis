@@ -21,6 +21,7 @@ def _probe(name, model, key, url):
 
     from openai import OpenAI
     prompt, timeout = PROMPT, 20
+    extra = {}
     if name == 'ollama':
         from assistant import ollama_manager
         if not ollama_manager.ensure_running(url):
@@ -30,8 +31,11 @@ def _probe(name, model, key, url):
         timeout = 120  # первая загрузка 8B-модели в память может быть долгой
         if ollama_manager.is_qwen3(model):
             prompt += ' /no_think'
+        http_client = ollama_manager.local_http_client(url)  # локальный сервер — мимо системного прокси
+        if http_client is not None:
+            extra['http_client'] = http_client
     base = 'https://openrouter.ai/api/v1' if name == 'openrouter' else url
-    with OpenAI(base_url=base, api_key=key, timeout=timeout, max_retries=0) as client:
+    with OpenAI(base_url=base, api_key=key, timeout=timeout, max_retries=0, **extra) as client:
         response = client.chat.completions.create(
             model=model, messages=[{'role': 'user', 'content': prompt}], max_tokens=256 if name == 'ollama' else 64)
         text = response.choices[0].message.content
