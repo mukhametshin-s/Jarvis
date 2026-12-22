@@ -268,14 +268,15 @@ def ensure_running(openai_url: str, wait: float = 45.0) -> bool:
             if tray:
                 attempts.append(([tray], 0))
 
-        details = ""
+        failures = []
         for cmd, variant in attempts:
             offset = _log_size(log_path)
             try:
                 proc = _spawn(cmd, openai_url, log_path, variant)
             except OSError as exc:
-                details = f"{Path(cmd[0]).name}: {exc}"
-                print(f"⚠️ Не удалось запустить {details}")
+                detail = f"{Path(cmd[0]).name}: {exc}"
+                failures.append(detail)
+                print(f"⚠️ Не удалось запустить {detail}")
                 continue
             result = _wait_for_server(proc, openai_url, wait, log_path, offset)
             if result == "ok":
@@ -289,10 +290,11 @@ def ensure_running(openai_url: str, wait: float = 45.0) -> bool:
                            + (f" {tail}" if tail else ""))
                 return False
             code = proc.poll() if hasattr(proc, "poll") else None
-            details = f"{Path(cmd[0]).name} завершился с кодом {code}" + (f": {tail}" if tail else "")
-            print(f"⚠️ {details}")
+            detail = f"{Path(cmd[0]).name} завершился с кодом {code}" + (f": {tail}" if tail else "")
+            failures.append(detail)
+            print(f"⚠️ {detail}")
 
-        _set_error(f"Не удалось запустить Ollama ({details or 'неизвестная ошибка'}). "
+        _set_error(f"Не удалось запустить Ollama ({'; '.join(failures) or 'неизвестная ошибка'}). "
                    f"Журнал: {log_path}")
         return False
 

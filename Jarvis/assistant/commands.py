@@ -1,6 +1,7 @@
 from assistant.app_launcher import launch_from_start_menu
 import ast
 import ctypes
+import math
 import os
 import re
 import subprocess
@@ -10,11 +11,12 @@ import webbrowser
 
 from datetime import datetime
 from pathlib import Path
+from urllib.parse import quote_plus
 
 import psutil
 from PIL import ImageGrab
 
-from config import load_tasks, save_tasks
+from config import load_tasks, plural, save_tasks
 
 
 # =========================================================
@@ -26,16 +28,20 @@ active_timer = None
 timer_end_time = None
 
 
-def speak_timer_finished():
+def speak_timer_finished(label=""):
 
     from assistant.speech import speak
 
+    label = str(label or "").strip()
+
     speak(
-        "Время вышло."
+        f"Время вышло: {label}."
+        if label
+        else "Время вышло."
     )
 
 
-def timer_finished():
+def timer_finished(label=""):
 
     global active_timer
     global timer_end_time
@@ -46,10 +52,10 @@ def timer_finished():
         active_timer = None
         timer_end_time = None
 
-    speak_timer_finished()
+    speak_timer_finished(label)
 
 
-def start_timer(seconds):
+def start_timer(seconds, label=""):
 
     global active_timer
     global timer_end_time
@@ -70,7 +76,8 @@ def start_timer(seconds):
 
         active_timer = threading.Timer(
             seconds,
-            timer_finished
+            timer_finished,
+            args=(label,)
         )
 
         active_timer.daemon = True
@@ -139,42 +146,24 @@ def format_duration(seconds):
 
     if hours:
 
-        if hours == 1:
-            parts.append("1 час")
-        elif 2 <= hours <= 4:
-            parts.append(
-                f"{hours} часа"
-            )
-        else:
-            parts.append(
-                f"{hours} часов"
-            )
+        parts.append(
+            f"{hours} "
+            + plural(hours, "час", "часа", "часов")
+        )
 
     if minutes:
 
-        if minutes == 1:
-            parts.append("1 минуту")
-        elif 2 <= minutes <= 4:
-            parts.append(
-                f"{minutes} минуты"
-            )
-        else:
-            parts.append(
-                f"{minutes} минут"
-            )
+        parts.append(
+            f"{minutes} "
+            + plural(minutes, "минуту", "минуты", "минут")
+        )
 
     if seconds_left:
 
-        if seconds_left == 1:
-            parts.append("1 секунду")
-        elif 2 <= seconds_left <= 4:
-            parts.append(
-                f"{seconds_left} секунды"
-            )
-        else:
-            parts.append(
-                f"{seconds_left} секунд"
-            )
+        parts.append(
+            f"{seconds_left} "
+            + plural(seconds_left, "секунду", "секунды", "секунд")
+        )
 
     if not parts:
 
@@ -188,6 +177,7 @@ NUMBER_WORDS = {
     "ноль": 0,
     "один": 1,
     "одна": 1,
+    "одну": 1,
     "две": 2,
     "два": 2,
     "три": 3,
@@ -215,27 +205,89 @@ NUMBER_WORDS = {
     "семьдесят": 70,
     "восемьдесят": 80,
     "девяносто": 90,
-    "сто": 100
+    "сто": 100,
+    "двести": 200,
+    "триста": 300,
+    "четыреста": 400,
+    "пятьсот": 500,
+    "шестьсот": 600,
+    "семьсот": 700,
+    "восемьсот": 800,
+    "девятьсот": 900
 }
+
+
+def _number_rank(value):
+
+    # Составное число пишется по убыванию разрядов: сотни, десятки, единицы.
+    if value >= 100:
+        return 3
+
+    if value >= 10:
+        return 2
+
+    return 1
 
 
 def replace_number_words(text):
 
-    words = text.split()
+    """«двадцать пять минут» -> «25 минут», «сто двадцать секунд» -> «120 секунд»."""
 
     result = []
 
-    for word in words:
+    # Текущее составное число и разряд, который можно добавить следующим.
+    total = None
+    next_rank = 0
 
-        if word in NUMBER_WORDS:
+    for word in text.split():
+
+        value = NUMBER_WORDS.get(
+            word
+        )
+
+        if value is None or value == 0:
+
+            if total is not None:
+
+                result.append(
+                    str(total)
+                )
+
+                total = None
 
             result.append(
-                str(NUMBER_WORDS[word])
+                word if value is None else "0"
             )
+
+            continue
+
+        rank = _number_rank(value)
+
+        if total is not None and rank < next_rank:
+
+            total += value
 
         else:
 
-            result.append(word)
+            if total is not None:
+
+                result.append(
+                    str(total)
+                )
+
+            total = value
+
+        # После 10-19 единицы не добавляются: «пятнадцать пять» — два числа.
+        next_rank = (
+            0 if 10 <= value < 20
+            else rank
+        )
+
+    if total is not None:
+
+        result.append(
+            str(total)
+        )
 
     return " ".join(result)
 
@@ -321,6 +373,20 @@ def extract_timer_seconds(text):
     if total_seconds > 0:
 
         return total_seconds
+
+    if re.search(
+        r"\bна час\b",
+        text
+    ):
+
+        return 3600
+
+    if re.search(
+        r"\bна минуту\b",
+        text
+    ):
+
+        return 60
 
     simple_number = re.fullmatch(
         r"\d+",
@@ -1111,10 +1177,21 @@ def safe_calculate(expression):
             {}
         )
 
+        if (
+            isinstance(result, bool)
+            or not isinstance(result, (int, float))
+        ):
+
+            return None
+
         if isinstance(
             result,
             float
         ):
+
+            if not math.isfinite(result):
+
+                return None
 
             if result.is_integer():
 
@@ -1138,30 +1215,20 @@ def extract_math_expression(text):
         text
     )
 
-    if (
-        "сколько будет" not in text
-        and "посчитай" not in text
-        and "вычисли" not in text
-        and "сколько" not in text
-    ):
+    # Только в начале фразы: «сколько осталось» или «сколько времени»
+    # не должны превращаться в вычисление.
+    trigger = re.match(
+        r"(сколько будет|посчитай|вычисли)\b",
+        text
+    )
+
+    if not trigger:
 
         return None
 
-    expression = text
-
-    prefixes = [
-        "сколько будет",
-        "посчитай",
-        "вычисли",
-        "сколько"
+    expression = text[
+        trigger.end():
     ]
-
-    for prefix in prefixes:
-
-        expression = expression.replace(
-            prefix,
-            ""
-        )
 
     expression = expression.replace(
         " процентов от ",
@@ -1273,7 +1340,12 @@ def get_today_tasks():
 
     result = (
         f"У тебя {len(active)} "
-        "активных задач."
+        + plural(
+            len(active),
+            "активная задача.",
+            "активные задачи.",
+            "активных задач."
+        )
     )
 
     for index, task in enumerate(
@@ -1296,6 +1368,10 @@ def complete_task(task_text):
     task_text = normalize_text(
         task_text
     )
+
+    if not task_text:
+
+        return "Не понял, какую задачу отметить."
 
     for task in tasks:
 
@@ -1363,6 +1439,15 @@ SEARCH_ROOTS = [
 ]
 
 
+SEARCH_SKIP_DIRS = {
+    "node_modules",
+    ".git",
+    "__pycache__"
+}
+
+SEARCH_LIMIT = 10
+
+
 def search_files(query):
 
     query = normalize_text(
@@ -1381,32 +1466,31 @@ def search_files(query):
 
             continue
 
-        try:
+        # onerror: недоступные папки пропускаются, а не обрывают весь поиск.
+        for dirpath, dirnames, filenames in os.walk(
+            root,
+            onerror=lambda error: None
+        ):
 
-            for path in root.rglob("*"):
+            dirnames[:] = [
+                name
+                for name in dirnames
+                if name not in SEARCH_SKIP_DIRS
+            ]
 
-                if len(results) >= 10:
-
-                    return results
-
-                if not path.is_file():
-
-                    continue
+            for name in filenames:
 
                 if query in normalize_text(
-                    path.name
+                    name
                 ):
 
                     results.append(
-                        path
+                        Path(dirpath) / name
                     )
 
-        except (
-            PermissionError,
-            OSError
-        ):
+                    if len(results) >= SEARCH_LIMIT:
 
-            continue
+                        return results
 
     return results
 
@@ -1585,6 +1669,10 @@ def get_help_for_topic(topic):
         topic
     )
 
+    if not topic:
+
+        return get_help_topics_text()
+
     selected = None
 
     for key in HELP_TOPICS:
@@ -1732,9 +1820,8 @@ def google_search(query):
 
     url = (
         "https://www.google.com/search?q="
-        + query.replace(
-            " ",
-            "+"
+        + quote_plus(
+            query
         )
     )
 
@@ -1821,22 +1908,18 @@ def handle_command(text):
             f"{format_duration(remaining)}."
         )
 
-    timer_seconds = extract_timer_seconds(
-        text
-    )
-
-    if (
-        timer_seconds is not None
-        and (
+    timer_seconds = (
+        extract_timer_seconds(
+            text
+        )
+        if (
             "таймер" in text
             or "засеки" in text
-            or "поставь" in text
-            or re.fullmatch(
-                r"\d+",
-                text
-            )
         )
-    ):
+        else None
+    )
+
+    if timer_seconds is not None:
 
         if start_timer(
             timer_seconds
@@ -1903,14 +1986,12 @@ def handle_command(text):
         "включи музыку пожалуйста"
     ]:
 
+        # Play/Pause сразу после открытия вкладки не нажимаем: страница ещё
+        # не загрузилась, и клавиша достанется другому плееру.
         open_yandex_music()
 
-        press_key(
-            VK_MEDIA_PLAY_PAUSE
-        )
-
         return (
-            "Включаю Яндекс Музыку."
+            "Открываю Яндекс Музыку."
         )
 
     if text in [
@@ -2008,9 +2089,9 @@ def handle_command(text):
 
             return str(result)
 
-        return (
-            "Не смог посчитать это выражение."
-        )
+        # Не выражение (например, «посчитай мне, почему небо голубое»):
+        # пусть ответит ИИ.
+        return None
 
     # =====================================================
     # ЗАДАЧИ
@@ -2161,7 +2242,8 @@ def handle_command(text):
 
             return (
                 "Скриншот сохранён "
-                f"в папке Pictures Пятница. "
+                "в папке "
+                f"{SCREENSHOT_DIR.parent.name}\\{SCREENSHOT_DIR.name}. "
                 f"Имя файла: {path.name}."
             )
 
@@ -2404,7 +2486,10 @@ def handle_command(text):
         text.startswith(
             "найди "
         )
-        and "мой" not in text
+        and not re.search(
+            r"\bмой\b",
+            text
+        )
     ):
 
         query = text[
@@ -2458,7 +2543,7 @@ def handle_command(text):
 
 
     # =====================================================
-    # ????????????? ?????? ??????????
+    # УНИВЕРСАЛЬНЫЙ ЗАПУСК ПРИЛОЖЕНИЙ
     # =====================================================
 
 

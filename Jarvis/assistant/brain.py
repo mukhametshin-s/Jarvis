@@ -1,5 +1,5 @@
 from datetime import datetime
-from config import load_settings
+from config import load_settings, plural
 from assistant.ai_brain import ai_brain
 from assistant.commands import handle_command
 
@@ -64,10 +64,13 @@ def get_response(text, save_history: bool = True):
         hours = now.hour
         minutes = now.minute
 
-        if minutes == 0:
-            return f"Сейчас {hours} часов ровно."
+        hours_text = f"{hours} {plural(hours, 'час', 'часа', 'часов')}"
 
-        return f"Сейчас {hours} часов {minutes} минут."
+        if minutes == 0:
+            return f"Сейчас {hours_text} ровно."
+
+        minutes_text = f"{minutes} {plural(minutes, 'минута', 'минуты', 'минут')}"
+        return f"Сейчас {hours_text} {minutes_text}."
 
     if settings.get("ai_enabled", True):
         return ai_brain.process(text, save_history=save_history)

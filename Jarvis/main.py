@@ -1,5 +1,5 @@
 from assistant.listener import listen
-from config import wake_word, wake_command, load_settings
+from config import wake_word, wake_command, load_settings, is_yes
 from assistant.speech import (
     speak,
     beep,
@@ -45,18 +45,6 @@ INTERRUPT_WORDS = [
 ]
 
 ACTIVE_TIMEOUT = load_settings()["active_timeout"]
-
-
-def is_yes(text):
-    text = text.lower().strip()
-    return text in [
-        "да",
-        "ага",
-        "конечно",
-        "подтверждаю",
-        "подтверждаю да",
-        "выполняй"
-    ]
 
 
 def main():

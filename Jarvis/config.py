@@ -1,5 +1,6 @@
 from pathlib import Path
 import json
+import math
 import os
 import sys
 import re
@@ -108,6 +109,30 @@ def ensure_config():
             )
 
 
+def _same_kind(value, default):
+    """Тип значения подходит под тип по умолчанию (int и float взаимозаменяемы)."""
+    if isinstance(default, bool):
+        return isinstance(value, bool)
+    if isinstance(default, (int, float)):
+        return (
+            isinstance(value, (int, float))
+            and not isinstance(value, bool)
+            and math.isfinite(value)
+        )
+    return isinstance(value, type(default))
+
+
+def _backup_broken_settings():
+    """Битый файл настроек не стираем, а сохраняем рядом как settings.json.bak."""
+    backup = SETTINGS_FILE.with_name(SETTINGS_FILE.name + ".bak")
+    try:
+        os.replace(SETTINGS_FILE, backup)
+    except OSError:
+        pass
+    else:
+        print(f"⚠️ Файл настроек повреждён, копия сохранена: {backup}")
+
+
 def load_settings():
     ensure_config()
 
@@ -115,28 +140,31 @@ def load_settings():
         with open(
             SETTINGS_FILE,
             "r",
-            encoding="utf-8"
+            encoding="utf-8-sig"
         ) as file:
             settings = json.load(file)
 
-        result = DEFAULT_SETTINGS.copy()
-        if not isinstance(settings, dict):
-            return result
-        result.update(settings)
-        # Прежняя модель по умолчанию заменена на qwen3:8b.
-        if result.get("ollama_model") == "qwen2.5:3b":
-            result["ollama_model"] = DEFAULT_SETTINGS["ollama_model"]
-        for key, default in DEFAULT_SETTINGS.items():
-            if default is not None and type(result[key]) is not type(default):
-                result[key] = default
-
-        return result
-
-    except (
-        json.JSONDecodeError,
-        OSError
-    ):
+    except ValueError:
+        # JSONDecodeError и UnicodeDecodeError — подклассы ValueError.
+        _backup_broken_settings()
+        ensure_config()
         return DEFAULT_SETTINGS.copy()
+
+    except OSError:
+        return DEFAULT_SETTINGS.copy()
+
+    result = DEFAULT_SETTINGS.copy()
+    if not isinstance(settings, dict):
+        return result
+    result.update(settings)
+    # Прежняя модель по умолчанию заменена на qwen3:8b.
+    if result.get("ollama_model") == "qwen2.5:3b":
+        result["ollama_model"] = DEFAULT_SETTINGS["ollama_model"]
+    for key, default in DEFAULT_SETTINGS.items():
+        if default is not None and not _same_kind(result[key], default):
+            result[key] = default
+
+    return result
 
 
 def save_settings(settings):
@@ -209,12 +237,24 @@ def wake_word():
     return load_settings()["wake_word"].strip() or "Пятница"
 
 
-YES_WORDS = {"да", "ага", "конечно", "подтверждаю", "выполняй", "yes"}
+YES_WORDS = {"да", "ага", "конечно", "подтверждаю", "подтверждаю да", "выполняй", "yes"}
 
 
 def is_yes(text):
     """Подтверждение вслух или текстом; знаки препинания не мешают («Да.», «да!»)."""
     return re.sub(r"[^\w\s]", "", str(text or "").lower()).strip() in YES_WORDS
+
+
+def plural(n, one, few, many):
+    """Склонение по числу: plural(1, 'час', 'часа', 'часов') -> 'час'."""
+    n = abs(int(n))
+    if 11 <= n % 100 <= 14:
+        return many
+    if n % 10 == 1:
+        return one
+    if 2 <= n % 10 <= 4:
+        return few
+    return many
 
 
 def wake_command(text):

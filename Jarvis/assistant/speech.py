@@ -54,7 +54,7 @@ class VoiceManager:
         settings = load_settings()
 
         voices = engine.getProperty("voices")
-        selected_voice = settings.get("voice_name", "").strip().lower()
+        selected_voice = (settings.get("voice_name") or "").strip().lower()
 
         voice_chosen = False
         if selected_voice:

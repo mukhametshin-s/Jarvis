@@ -9,6 +9,10 @@ FIELDS = ('ai_provider', 'gemini_model', 'gemini_api_key', 'openrouter_model',
 PROMPT = 'Ответь одним словом: OK'
 
 
+class ModelNotInstalled(Exception):
+    """Модель не установлена на сервере (KeyError/IndexError из кода не считаются этой ошибкой)."""
+
+
 def _probe(name, model, key, url):
     if name == 'gemini':
         from google import genai
@@ -22,7 +26,7 @@ def _probe(name, model, key, url):
         if not ollama_manager.ensure_running(url):
             raise ConnectionError(ollama_manager.last_error() or 'Ollama не запущена')
         if not ollama_manager.has_model(url, model):
-            raise LookupError('model not installed')
+            raise ModelNotInstalled(model)
         timeout = 120  # первая загрузка 8B-модели в память может быть долгой
         if ollama_manager.is_qwen3(model):
             prompt += ' /no_think'
@@ -72,7 +76,7 @@ def check_connection(form=None):
             errors.append(f'{label}: установите зависимости из requirements.txt.')
         except ConnectionError as exc:
             errors.append(f'{label}: {str(exc).strip() or "сервер не запущен"}')
-        except LookupError:
+        except ModelNotInstalled:
             errors.append(f'{label}: модель {model} не установлена. Выполните: ollama pull {model}')
         except Exception as exc:
             # Ответ сервера и текст исключения могут содержать ключ.
