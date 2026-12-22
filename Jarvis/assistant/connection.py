@@ -20,7 +20,7 @@ def _probe(name, model, key, url):
     if name == 'ollama':
         from assistant import ollama_manager
         if not ollama_manager.ensure_running(url):
-            raise ConnectionError('Ollama не запущена')
+            raise ConnectionError(ollama_manager.last_error() or 'Ollama не запущена')
         if not ollama_manager.has_model(url, model):
             raise LookupError('model not installed')
         timeout = 120  # первая загрузка 8B-модели в память может быть долгой
@@ -71,7 +71,7 @@ def check_connection(form=None):
         except ImportError:
             errors.append(f'{label}: установите зависимости из requirements.txt.')
         except ConnectionError as exc:
-            errors.append(f'{label}: сервер не запущен и не найден (установите Ollama с ollama.com).')
+            errors.append(f'{label}: {str(exc).strip() or "сервер не запущен"}')
         except LookupError:
             errors.append(f'{label}: модель {model} не установлена. Выполните: ollama pull {model}')
         except Exception as exc:

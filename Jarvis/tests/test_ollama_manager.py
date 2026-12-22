@@ -53,6 +53,41 @@ class OllamaManager(unittest.TestCase):
             self.assertTrue(om.ensure_running('http://localhost:11434/v1'))
         self.assertEqual(popen.call_args.args[0], ['ollama.exe', 'serve'])
 
+    def test_probe_root_replaces_unconnectable_hosts(self):
+        self.assertEqual(om._probe_root('http://localhost:11434/v1'), 'http://127.0.0.1:11434')
+        self.assertEqual(om._probe_root('http://0.0.0.0:8080/v1'), 'http://127.0.0.1:8080')
+        self.assertEqual(om._probe_root('http://[::1]:11434/v1'), 'http://127.0.0.1:11434')
+        self.assertEqual(om._probe_root('http://10.0.0.2:11434/v1'), 'http://10.0.0.2:11434')
+
+    def test_waits_for_tray_server_after_serve_exits(self):
+        """`ollama serve` вышел (порт занят треем), но сервер поднялся чуть позже."""
+        class Dead:
+            def poll(self):
+                return 1
+        answers = iter([False, False, False] + [False] * 3 + [True])
+        with patch.object(om, 'is_running', side_effect=lambda u: next(answers)), \
+                patch.object(om, 'find_executable', return_value='ollama.exe'), \
+                patch.object(om, '_spawn', return_value=Dead()) as spawn, patch('time.sleep'):
+            self.assertTrue(om.ensure_running('http://localhost:11434/v1'))
+        self.assertEqual(spawn.call_count, 1)
+
+    def test_failure_reports_reason(self):
+        class Dead:
+            def poll(self):
+                return 1
+        with patch.object(om, 'is_running', return_value=False), \
+                patch.object(om, 'find_executable', return_value='ollama.exe'), \
+                patch.object(om, '_spawn', return_value=Dead()), \
+                patch.object(om, '_wait_for_server', return_value='exited'), patch('time.sleep'):
+            self.assertFalse(om.ensure_running('http://localhost:11434/v1'))
+        self.assertIn('ollama.exe', om.last_error())
+
+    def test_not_installed_sets_reason(self):
+        with patch.object(om, 'is_running', return_value=False), \
+                patch.object(om, 'find_executable', return_value=None):
+            self.assertFalse(om.ensure_running('http://localhost:11434/v1'))
+        self.assertIn('не найдена', om.last_error())
+
 
 if __name__ == '__main__':
     unittest.main()
