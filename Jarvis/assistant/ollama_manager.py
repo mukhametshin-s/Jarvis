@@ -14,6 +14,11 @@ from urllib.parse import urlparse
 LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1", "0.0.0.0"}
 _start_lock = threading.Lock()
 _THINK_RE = re.compile(r"<think>.*?</think>", re.DOTALL | re.IGNORECASE)
+# Обращения к локальному серверу не должны идти через системный прокси Windows.
+_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+os.environ["NO_PROXY"] = ",".join(filter(None, [os.environ.get("NO_PROXY", ""),
+                                                "localhost,127.0.0.1,::1"]))
+os.environ["no_proxy"] = os.environ["NO_PROXY"]
 
 
 def _root_url(openai_url: str) -> str:
@@ -22,24 +27,30 @@ def _root_url(openai_url: str) -> str:
     return f"{parsed.scheme or 'http'}://{parsed.netloc or 'localhost:11434'}"
 
 
+def _probe_root(openai_url: str) -> str:
+    """Адрес для проверки: localhost заменяем на 127.0.0.1, чтобы не ждать IPv6 (::1)."""
+    root = _root_url(openai_url)
+    return root.replace("//localhost", "//127.0.0.1", 1) if is_local(openai_url) else root
+
+
 def is_local(openai_url: str) -> bool:
     return (urlparse(openai_url or "").hostname or "localhost").lower() in LOCAL_HOSTS
 
 
 def _get_json(url: str, timeout: float = 2.0):
     try:
-        with urllib.request.urlopen(url, timeout=timeout) as resp:
+        with _OPENER.open(url, timeout=timeout) as resp:
             return json.loads(resp.read().decode("utf-8", "replace"))
     except Exception:
         return None
 
 
 def is_running(openai_url: str) -> bool:
-    return _get_json(_root_url(openai_url) + "/api/version") is not None
+    return _get_json(_probe_root(openai_url) + "/api/version") is not None
 
 
 def installed_models(openai_url: str) -> list:
-    data = _get_json(_root_url(openai_url) + "/api/tags", timeout=5.0) or {}
+    data = _get_json(_probe_root(openai_url) + "/api/tags", timeout=5.0) or {}
     return [m.get("name", "") for m in data.get("models", []) if isinstance(m, dict)]
 
 
@@ -64,10 +75,58 @@ def find_executable():
     for path in candidates:
         if path.is_file():
             return str(path)
+    if sys.platform == "win32":  # путь установки из реестра (если выбрали другой диск)
+        try:
+            import winreg
+            for root in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
+                for sub in (r"Software\Microsoft\Windows\CurrentVersion\Uninstall\{44E83376-CE68-45EB-8FC1-393500EB558C}_is1",
+                            r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Ollama"):
+                    try:
+                        with winreg.OpenKey(root, sub) as key:
+                            loc = winreg.QueryValueEx(key, "InstallLocation")[0]
+                    except OSError:
+                        continue
+                    exe = Path(str(loc).strip('"')) / "ollama.exe"
+                    if exe.is_file():
+                        return str(exe)
+        except Exception:
+            pass
     return None
 
 
-def ensure_running(openai_url: str, wait: float = 25.0) -> bool:
+def _child_env(openai_url: str) -> dict:
+    """Окружение для ollama.exe без следов PyInstaller.
+
+    В собранном Jarvis.exe PATH начинается с папки _internal, где лежат свои DLL
+    (vcruntime, zlib, ssl). Ollama подхватывала их и падала сразу после запуска.
+    """
+    env = dict(os.environ)
+    bundle = getattr(sys, "_MEIPASS", None)
+    if getattr(sys, "frozen", False) and bundle:
+        bundle_norm = os.path.normcase(os.path.abspath(bundle))
+        parts = [p for p in env.get("PATH", "").split(os.pathsep)
+                 if p and not os.path.normcase(os.path.abspath(p)).startswith(bundle_norm)]
+        env["PATH"] = os.pathsep.join(parts)
+    for key in list(env):
+        if key.startswith(("_PYI", "_MEIPASS", "PYTHON")) or key in ("TCL_LIBRARY", "TK_LIBRARY"):
+            env.pop(key, None)
+    host = urlparse(openai_url or "").netloc
+    if host and "OLLAMA_HOST" not in env and host not in ("localhost:11434", "127.0.0.1:11434"):
+        env["OLLAMA_HOST"] = host  # нестандартный порт из настроек
+    return env
+
+
+def _log_path():
+    base = os.environ.get("APPDATA") or str(Path.home())
+    folder = Path(base) / "Jarvis"
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        return None
+    return folder / "ollama-serve.log"
+
+
+def ensure_running(openai_url: str, wait: float = 45.0) -> bool:
     """Гарантирует, что локальный сервер Ollama отвечает. Возвращает True при успехе.
 
     Для удалённых адресов ничего не запускается: только проверка доступности.
@@ -85,27 +144,47 @@ def ensure_running(openai_url: str, wait: float = 25.0) -> bool:
             print("⚠️ Ollama не найдена. Установите её с https://ollama.com/download")
             return False
         print(f"▶ Запускаю Ollama: {exe}")
-        kwargs = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL,
-                  "stderr": subprocess.DEVNULL}
+        log_file = None
+        log_path = _log_path()
+        try:
+            log_file = open(log_path, "ab") if log_path else None
+        except OSError:
+            log_file = None
+        out = log_file or subprocess.DEVNULL
+        kwargs = {"stdin": subprocess.DEVNULL, "stdout": out, "stderr": subprocess.STDOUT,
+                  "env": _child_env(openai_url), "cwd": str(Path(exe).parent)}
         if sys.platform == "win32":
+            # Только CREATE_NO_WINDOW: со скрытой консолью дочерние процессы Ollama
+            # (runner) не открывают окна. DETACHED_PROCESS давал мигающие окна и сбои.
             kwargs["creationflags"] = (subprocess.CREATE_NO_WINDOW
-                                       | subprocess.DETACHED_PROCESS
                                        | subprocess.CREATE_NEW_PROCESS_GROUP)
         else:
             kwargs["start_new_session"] = True
         try:
-            subprocess.Popen([exe, "serve"], **kwargs)
+            proc = subprocess.Popen([exe, "serve"], **kwargs)
         except OSError as exc:
             print(f"⚠️ Не удалось запустить Ollama: {exc}")
             return False
+        finally:
+            if log_file:
+                log_file.close()
 
         deadline = time.monotonic() + wait
         while time.monotonic() < deadline:
             if is_running(openai_url):
                 print("✅ Ollama запущена.")
                 return True
+            code = proc.poll() if hasattr(proc, "poll") else None
+            if isinstance(code, int):
+                # `ollama serve` завершился: порт занят (Ollama уже запускается из трея) или сбой.
+                time.sleep(1.5)
+                if is_running(openai_url):
+                    print("✅ Ollama запущена.")
+                    return True
+                print(f"⚠️ ollama serve завершился с кодом {code}. Подробности: {log_path}")
+                return False
             time.sleep(0.5)
-        print("⚠️ Ollama не ответила после запуска.")
+        print(f"⚠️ Ollama не ответила после запуска. Подробности: {log_path}")
         return False
 
 
