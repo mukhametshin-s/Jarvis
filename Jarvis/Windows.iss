@@ -88,16 +88,19 @@ var
 
 function IsSignedBy(const FileName, Publisher: String): Boolean;
 var
-  SafeName, Params: String;
+  SafeName, SafePublisher, Params: String;
   ResultCode: Integer;
 begin
   { Authenticode-подпись скачанного файла должна быть действительной (Status = Valid)
     и принадлежать ожидаемому издателю: подмена по пути в интернет не пройдёт. }
   SafeName := FileName;
   StringChangeEx(SafeName, '''', '''''', True);
-  Params := '-NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "' +
+  SafePublisher := Publisher;
+  StringChangeEx(SafePublisher, '''', '''''', True);
+  Params := '-NoProfile -NonInteractive -Command "' +
     '$s = Get-AuthenticodeSignature -LiteralPath ''' + SafeName + '''; ' +
-    'if (($s.Status -eq ''Valid'') -and ($s.SignerCertificate.Subject -like ''*O=' + Publisher + '*'')) ' +
+    '$org = if ($s.SignerCertificate.Subject -match ''(?:^|,\s*)O=([^,]+)'') { $matches[1].Trim().Trim([char]34) } else { '''' }; ' +
+    'if (($s.Status -eq ''Valid'') -and ($org -eq ''' + SafePublisher + ''')) ' +
     '{ exit 0 } else { exit 1 }"';
   Result := FileExists(FileName) and
     Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'), Params, '', SW_HIDE, ewWaitUntilTerminated, ResultCode) and

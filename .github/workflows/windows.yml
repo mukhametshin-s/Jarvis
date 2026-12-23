@@ -6,6 +6,12 @@ on:
     branches: [main]
     paths:
       - 'Jarvis/**'
+      - 'src/**'
+      - 'index.html'
+      - 'package.json'
+      - 'package-lock.json'
+      - 'tsconfig.json'
+      - 'vite.config.ts'
       - '.github/workflows/windows.yml'
     tags: ['v*']
 
@@ -17,6 +23,19 @@ permissions:
   contents: read
 
 jobs:
+  web:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run build
+
   package:
     runs-on: windows-2022
     timeout-minutes: 40
