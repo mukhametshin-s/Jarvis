@@ -272,7 +272,7 @@ class AppResilience(AppTestCase):
                 patch.object(app.time, 'sleep'), patch.object(app, 'wake_command', return_value=''), \
                 patch.object(app, 'activation_sound'), patch.object(app, 'update_ui_state'), \
                 patch.object(app, 'speak', side_effect=speak), patch.object(app, 'stop_speaking'), \
-                patch.object(app, 'beep'):
+                patch.object(app, 'beep'), patch.object(app, 'standby_sound'):
             app._voice_session()
         self.assertEqual(listen.call_args_list, [call(timeout=0.5), call(timeout=3)])
 
@@ -373,6 +373,17 @@ class Beep(unittest.TestCase):
             from assistant import speech
             with patch.object(speech, 'load_settings', return_value={'command_sound': False}):
                 speech.beep()
+            stubs['winsound'].Beep.assert_not_called()
+
+    def test_standby_sound_plays_and_respects_settings(self):
+        with windows_stubs() as stubs:
+            from assistant import speech
+            with patch.object(speech, 'load_settings', return_value={'standby_sound': True}):
+                speech.standby_sound()
+            self.assertEqual(stubs['winsound'].Beep.call_count, 3)
+            stubs['winsound'].Beep.reset_mock()
+            with patch.object(speech, 'load_settings', return_value={'standby_sound': False}):
+                speech.standby_sound()
             stubs['winsound'].Beep.assert_not_called()
 
     def test_all_beeps_go_through_safe_wrapper(self):

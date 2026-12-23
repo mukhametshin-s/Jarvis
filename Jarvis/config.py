@@ -149,6 +149,7 @@ DEFAULT_SETTINGS = {
     "command_sound": True,
     "error_sound": True,
     "shutdown_sound": True,
+    "standby_sound": True,  # сигнал при возврате в режим ожидания
     "voice_responses": True,
     # Ждать слово активации в фоне — основной способ пробуждения, по умолчанию включён.
     # Фоновый режим слушает только слово активации и ничего не выполняет без него;

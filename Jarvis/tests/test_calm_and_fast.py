@@ -55,7 +55,7 @@ class MicrophoneOff(unittest.TestCase):
         self.phrases = []
         for name, value in (('load_settings', lambda: dict(self.settings)), ('listen', self.listen),
                             ('is_speaking', lambda: False), ('speak', MagicMock()), ('stop_speaking', MagicMock()),
-                            ('activation_sound', MagicMock()), ('beep', MagicMock()), ('update_ui_state', MagicMock()),
+                            ('activation_sound', MagicMock()), ('beep', MagicMock()), ('standby_sound', MagicMock()), ('update_ui_state', MagicMock()),
                             ('last_listen_status', lambda: 'timeout')):
             patcher = patch.object(app, name, value)
             patcher.start()

@@ -31,7 +31,8 @@ from assistant.speech import (
     is_speaking,
     activation_sound,
     error_sound,
-    shutdown_sound
+    shutdown_sound,
+    standby_sound
 )
 from assistant.brain import no_answer_message, route_command
 from assistant.voice_control import control_action
@@ -564,7 +565,7 @@ def _voice_dialog(first_command=None):
                 continue
             # Тишина дольше таймаута — возвращаемся в спящий режим, ждём «пятницу»
             stop_speaking()
-            beep()
+            standby_sound()
             return_to_idle()
             speak("Возвращаюсь в режим ожидания.", block=True)
             return
@@ -582,9 +583,11 @@ def _voice_dialog(first_command=None):
             update_ui_state("speaking", "Поняла, до связи.")
             speak("Поняла, до связи.", block=True)
             return_to_idle()
+            standby_sound()
             return
         if action == "stop":
             stop_session()
+            standby_sound()
             return
 
         if wake_command(command) == "":  # сказали только «Пятница» — ждём саму команду

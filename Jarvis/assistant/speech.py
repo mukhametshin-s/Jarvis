@@ -291,3 +291,12 @@ def shutdown_sound():
     if settings.get("shutdown_sound", True):
         _beep(800, 100)
         _beep(600, 120)
+
+
+def standby_sound():
+    """Три нисходящие ноты: Пятница закончила работу и вернулась в режим ожидания."""
+    settings = load_settings()
+    if settings.get("standby_sound", True):
+        _beep(1500, 70)
+        _beep(1100, 70)
+        _beep(750, 140)

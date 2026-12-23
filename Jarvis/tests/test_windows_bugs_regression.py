@@ -73,7 +73,7 @@ class SleepAndTimeoutFixes(unittest.TestCase):
                     patch.object(app, 'update_ui_state'), \
                     patch.object(app, 'speak', side_effect=fake_speak), \
                     patch.object(app, 'stop_speaking'), \
-                    patch.object(app, 'beep'):
+                    patch.object(app, 'beep'), patch.object(app, 'standby_sound'):
                 app._voice_session()
 
             self.assertEqual(mocked_listen.call_count, 4)
@@ -98,7 +98,7 @@ class SleepAndTimeoutFixes(unittest.TestCase):
                     patch.object(app, 'update_ui_state'), \
                     patch.object(app, 'speak', side_effect=lambda t, block=True: spoken.append(t)), \
                     patch.object(app, 'stop_speaking'), \
-                    patch.object(app, 'beep'):
+                    patch.object(app, 'beep'), patch.object(app, 'standby_sound'):
                 app._voice_session()
 
             self.assertFalse(any('ожидания' in s for s in spoken))
