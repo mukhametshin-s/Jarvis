@@ -40,6 +40,8 @@ from assistant.voice_control import control_action
 from assistant.commands import (
     get_help_topics_text,
     get_help_for_topic,
+    get_timer_remaining,
+    get_timer_label,
     shutdown_windows,
     restart_windows
 )
@@ -363,6 +365,16 @@ class JarvisJsApi:
         except Exception:
             traceback.print_exc()
             return_to_idle("Не удалось выполнить команду.")
+
+    def get_timer_state(self):
+        """Оставшееся время активного таймера для счётчика в углу окна."""
+        try:
+            remaining = get_timer_remaining()
+            if remaining is None:
+                return {"active": False, "remaining": 0, "label": ""}
+            return {"active": True, "remaining": int(remaining), "label": get_timer_label()}
+        except Exception:
+            return {"active": False, "remaining": 0, "label": ""}
 
     def get_dialog_history(self):
         """Возвращает историю недавних реплик для отображения в единой ленте диалога."""

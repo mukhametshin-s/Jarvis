@@ -33,6 +33,7 @@ from config import FILE_LOCK, load_tasks, plural, save_tasks
 timer_lock = threading.Lock()
 active_timer = None
 timer_end_time = None
+timer_label = ""
 
 
 def speak_timer_finished(label=""):
@@ -52,12 +53,14 @@ def timer_finished(label=""):
 
     global active_timer
     global timer_end_time
+    global timer_label
 
     with timer_lock:
         if active_timer is not threading.current_thread():
             return
         active_timer = None
         timer_end_time = None
+        timer_label = ""
 
     speak_timer_finished(label)
 
@@ -69,6 +72,7 @@ def start_timer(seconds, label=""):
 
     global active_timer
     global timer_end_time
+    global timer_label
 
     if (
         isinstance(seconds, bool)
@@ -89,6 +93,7 @@ def start_timer(seconds, label=""):
         timer_end_time = (
             time.monotonic() + seconds
         )
+        timer_label = str(label or "").strip()
 
         active_timer = threading.Timer(
             seconds,
@@ -107,6 +112,7 @@ def cancel_timer():
 
     global active_timer
     global timer_end_time
+    global timer_label
 
     with timer_lock:
 
@@ -118,8 +124,16 @@ def cancel_timer():
 
         active_timer = None
         timer_end_time = None
+        timer_label = ""
 
     return True
+
+
+def get_timer_label():
+
+    with timer_lock:
+
+        return timer_label
 
 
 def get_timer_remaining():

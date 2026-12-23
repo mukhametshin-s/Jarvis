@@ -399,6 +399,49 @@
         .corner.bl { bottom: 4px; left: 8px; border-bottom: 2px solid #00f0ff; border-left: 2px solid #00f0ff; }
         .corner.br { bottom: 4px; right: 8px; border-bottom: 2px solid #00f0ff; border-right: 2px solid #00f0ff; }
 
+        /* Обратный отсчёт активного таймера в углу */
+        .timer-badge {
+            position: absolute;
+            right: 22px;
+            bottom: 16px;
+            z-index: 45;
+            display: none;
+            flex-direction: column;
+            align-items: flex-end;
+            padding: 6px 12px;
+            background: rgba(3, 15, 29, 0.75);
+            border: 1px solid rgba(0, 240, 255, 0.45);
+            border-radius: 6px;
+            box-shadow: 0 0 12px rgba(0, 240, 255, 0.2);
+            pointer-events: none;
+        }
+        .timer-badge.active { display: flex; }
+        .timer-badge .timer-caption {
+            font-size: 9px;
+            letter-spacing: 2px;
+            color: #7fb8c9;
+        }
+        .timer-badge .timer-time {
+            font-size: 22px;
+            font-weight: 600;
+            letter-spacing: 2px;
+            font-variant-numeric: tabular-nums;
+            color: #00f0ff;
+            text-shadow: 0 0 8px rgba(0, 240, 255, 0.6);
+        }
+        .timer-badge .timer-label {
+            max-width: 160px;
+            font-size: 10px;
+            color: #7fb8c9;
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+        }
+        .timer-badge.ending .timer-time {
+            color: #ff3c5a;
+            text-shadow: 0 0 8px rgba(255, 60, 90, 0.6);
+        }
+
         /* ========================================================= */
         /* ПАНЕЛЬ НАСТРОЕК API (STARK HUD MODAL)                     */
         /* ========================================================= */
@@ -541,6 +584,12 @@
         <div class="corner tr"></div>
         <div class="corner bl"></div>
         <div class="corner br"></div>
+        <!-- Обратный отсчёт таймера -->
+        <div class="timer-badge" id="timerBadge">
+            <span class="timer-caption">ТАЙМЕР</span>
+            <span class="timer-time" id="timerTime">00:00</span>
+            <span class="timer-label" id="timerLabel"></span>
+        </div>
     </div>
 
     <!-- Нижняя панель диалога и ввода -->
@@ -988,9 +1037,49 @@
             }).catch(e => console.log('Settings load:', e));
         }
 
+        // ===================================================================
+        // ТАЙМЕР: ОБРАТНЫЙ ОТСЧЁТ В УГЛУ
+        // ===================================================================
+        const timerBadge = document.getElementById('timerBadge');
+        const timerTime = document.getElementById('timerTime');
+        const timerLabel = document.getElementById('timerLabel');
+        let timerPolling = false;
+
+        function formatTimer(total) {
+            const h = Math.floor(total / 3600);
+            const m = Math.floor((total % 3600) / 60);
+            const s = total % 60;
+            const pad = n => String(n).padStart(2, '0');
+            return h > 0 ? `${h}:${pad(m)}:${pad(s)}` : `${pad(m)}:${pad(s)}`;
+        }
+
+        function renderTimer(state) {
+            if (!state || !state.active) {
+                timerBadge.classList.remove('active', 'ending');
+                return;
+            }
+            const left = Math.max(0, state.remaining | 0);
+            timerTime.textContent = formatTimer(left);
+            timerLabel.textContent = state.label || '';
+            timerLabel.style.display = state.label ? 'block' : 'none';
+            timerBadge.classList.toggle('ending', left <= 10);
+            timerBadge.classList.add('active');
+        }
+
+        function pollTimer() {
+            if (timerPolling || !(window.pywebview && window.pywebview.api && window.pywebview.api.get_timer_state)) return;
+            timerPolling = true;
+            window.pywebview.api.get_timer_state()
+                .then(renderTimer)
+                .catch(() => {})
+                .finally(() => { timerPolling = false; });
+        }
+        setInterval(pollTimer, 500);
+
         window.addEventListener('pywebviewready', () => {
             loadInitialDialogHistory();
             loadWakeWord();
+            pollTimer();
         });
         setTimeout(loadInitialDialogHistory, 600);
 
