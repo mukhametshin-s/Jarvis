@@ -1,4 +1,5 @@
 import array
+import re
 import threading
 import winsound
 from xml.sax.saxutils import escape as xml_escape
@@ -13,6 +14,124 @@ from config import load_settings
 _ONECORE_PAVEL_TOKEN = (
     r"HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Speech_OneCore\Voices\Tokens\MSTTS_V110_ruRU_PavelM"
 )
+
+_ONECORE_VOICES_CATEGORY = r"HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Speech_OneCore\Voices"
+_SAPI_VOICES_CATEGORY = r"HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Speech\Voices"
+
+_LATIN_RE = re.compile(r"[A-Za-z]")
+_CYRILLIC_RE = re.compile(r"[\u0400-\u04FF]")
+_WORDCHAR_RE = re.compile(r"\w", re.UNICODE)
+_ENGLISH_PREFERRED_NAMES = ("mark", "david", "george", "guy", "james", "richard", "ryan")
+
+_english_token_cache = {"loaded": False, "id": None}
+_english_token_lock = threading.Lock()
+
+
+def split_by_language(text: str):
+    """Делит текст на последовательные фрагменты [(lang, text), ...], lang: 'ru' или 'en'.
+
+    Латинские буквы -> 'en', кириллица -> 'ru'. Цифры, пробелы и знаки препинания
+    остаются в языке соседнего слова, поэтому фразы не дробятся без нужды.
+    """
+    text = str(text or "")
+    langs = []
+    for ch in text:
+        if _LATIN_RE.match(ch):
+            langs.append("en")
+        elif _CYRILLIC_RE.match(ch):
+            langs.append("ru")
+        else:
+            langs.append(None)
+
+    # Нейтральные символы наследуют язык предыдущей буквы (в начале - следующей).
+    last = None
+    for i, lang in enumerate(langs):
+        if lang is None:
+            langs[i] = last
+        else:
+            last = lang
+    nxt = None
+    for i in range(len(langs) - 1, -1, -1):
+        if langs[i] is None:
+            langs[i] = nxt
+        else:
+            nxt = langs[i]
+
+    segments = []
+    for ch, lang in zip(text, langs):
+        lang = lang or "ru"
+        if segments and segments[-1][0] == lang:
+            segments[-1][1].append(ch)
+        else:
+            segments.append((lang, [ch]))
+    return [(lang, "".join(chars)) for lang, chars in segments if "".join(chars).strip()]
+
+
+def has_english(text: str) -> bool:
+    return bool(_LATIN_RE.search(str(text or "")))
+
+
+def _is_speakable(text: str) -> bool:
+    return bool(_WORDCHAR_RE.search(text))
+
+
+def _resample_mono16(pcm_bytes: bytes, src_rate: int, dst_rate: int) -> bytes:
+    """Линейная передискретизация 16-бит моно PCM (нужна, если частоты голосов различаются)."""
+    if src_rate == dst_rate or not pcm_bytes or len(pcm_bytes) % 2 != 0:
+        return pcm_bytes
+    src = array.array("h")
+    src.frombytes(pcm_bytes)
+    n_src = len(src)
+    n_dst = max(1, int(n_src * dst_rate / src_rate))
+    out = array.array("h", [0]) * n_dst
+    ratio = src_rate / dst_rate
+    for i in range(n_dst):
+        pos = i * ratio
+        idx = int(pos)
+        frac = pos - idx
+        a = src[min(idx, n_src - 1)]
+        b = src[min(idx + 1, n_src - 1)]
+        out[i] = int(a + (b - a) * frac)
+    return out.tobytes()
+
+
+def _find_english_voice_token_id():
+    """Ищет установленный английский голос SAPI/OneCore (предпочтительно мужской en-US)."""
+    with _english_token_lock:
+        if _english_token_cache["loaded"]:
+            return _english_token_cache["id"]
+        best_id, best_score = None, -1
+        for category_id in (_ONECORE_VOICES_CATEGORY, _SAPI_VOICES_CATEGORY):
+            try:
+                category = win32com.client.Dispatch("SAPI.SpObjectTokenCategory")
+                category.SetId(category_id, False)
+                tokens = category.EnumerateTokens()
+                count = int(tokens.Count)
+            except Exception:
+                continue
+            for i in range(count):
+                try:
+                    token = tokens.Item(i)
+                    lang_attr = str(token.GetAttribute("Language") or "")
+                    primary = int(lang_attr.split(";")[0].strip(), 16) if lang_attr else 0
+                    if primary & 0x3FF != 0x09:  # 0x09 - английский язык
+                        continue
+                    gender = str(token.GetAttribute("Gender") or "").lower()
+                    name = str(token.GetAttribute("Name") or token.GetDescription() or "").lower()
+                except Exception:
+                    continue
+                score = 1
+                if primary == 0x409:
+                    score += 2
+                if gender == "male":
+                    score += 4
+                if any(n in name for n in _ENGLISH_PREFERRED_NAMES):
+                    score += 1
+                if score > best_score:
+                    best_id, best_score = token.Id, score
+        _english_token_cache["loaded"] = True
+        _english_token_cache["id"] = best_id
+        return best_id
 
 
 def _apply_jarvis_effect(pcm_bytes: bytes, sample_rate: int = 22050, channels: int = 1) -> bytes:
@@ -82,11 +201,38 @@ class VoiceManager:
         engine.setProperty("volume", 1.0)
         return engine
 
-    def _synthesize_jarvis_pcm(self, text: str, settings: dict, with_effect: bool = True):
-        """Синтезирует речь мужским голосом Microsoft Pavel с пониженным тембром."""
+    @staticmethod
+    def _pick_pyttsx3_voice_id(engine, english: bool):
+        """Возвращает id английского (english=True) или русского голоса pyttsx3, если он есть."""
+        try:
+            voices = engine.getProperty("voices")
+        except Exception:
+            return None
+        best_id, best_score = None, 0
+        for voice in voices:
+            name = (voice.name or "").lower()
+            langs = str(getattr(voice, "languages", "")).lower()
+            vid = str(getattr(voice, "id", "")).lower()
+            if english:
+                is_match = (
+                    "english" in name or "en-us" in langs or "en-gb" in langs
+                    or "en_us" in vid or "en-us" in vid or "enus" in vid
+                    or any(n in name for n in ("david", "zira", "mark", "hazel", "george"))
+                )
+            else:
+                is_match = "russian" in name or "irina" in name or "pavel" in name or "ru-ru" in langs or "ru_ru" in vid
+            if not is_match:
+                continue
+            score = 1 + (2 if any(n in name for n in _ENGLISH_PREFERRED_NAMES) and english else 0)
+            if score > best_score:
+                best_id, best_score = voice.id, score
+        return best_id
+
+    def _synthesize_segment_pcm(self, text: str, token_id: str, settings: dict):
+        """Синтезирует один фрагмент выбранным голосом SAPI, возвращает (pcm, rate, channels)."""
         voice = win32com.client.Dispatch("SAPI.SpVoice")
         token = win32com.client.Dispatch("SAPI.SpObjectToken")
-        token.SetId(_ONECORE_PAVEL_TOKEN)
+        token.SetId(token_id)
         voice.Voice = token
 
         speech_rate = int(settings.get("speech_rate", 210))
@@ -95,6 +241,10 @@ class VoiceManager:
         voice.Volume = 100
 
         mem = win32com.client.Dispatch("SAPI.SpMemoryStream")
+        try:
+            mem.Format.Type = 22  # SPSF_22kHz16BitMono: единый формат для всех голосов
+        except Exception:
+            pass
         voice.AudioOutputStream = mem
 
         safe_text = xml_escape(text)
@@ -104,8 +254,38 @@ class VoiceManager:
 
         pcm_bytes = bytes(mem.GetData())
         fmt = mem.Format.GetWaveFormatEx()
-        sample_rate = int(fmt.SamplesPerSec)
-        channels = int(fmt.Channels)
+        return pcm_bytes, int(fmt.SamplesPerSec), int(fmt.Channels)
+
+    def _synthesize_jarvis_pcm(self, text: str, settings: dict, with_effect: bool = True):
+        """Синтезирует речь: русский - голосом Pavel, английские фразы - английским голосом."""
+        segments = split_by_language(text)
+        english_id = _find_english_voice_token_id() if any(l == "en" for l, _ in segments) else None
+
+        chunks = []  # [(pcm, rate, channels)]
+        for lang, part in segments:
+            if not _is_speakable(part):
+                continue
+            result = None
+            if lang == "en" and english_id:
+                try:
+                    result = self._synthesize_segment_pcm(part, english_id, settings)
+                except Exception as e:
+                    print(f"⚠️ Английский голос недоступен ({e}), читаю фрагмент голосом Pavel.")
+            if result is None:
+                result = self._synthesize_segment_pcm(part, _ONECORE_PAVEL_TOKEN, settings)
+            if result[0]:
+                chunks.append(result)
+
+        if not chunks:
+            return b"", 22050, 1
+
+        sample_rate, channels = chunks[0][1], chunks[0][2]
+        parts = []
+        for pcm, rate, ch in chunks:
+            if ch != channels:
+                continue  # несовместимый формат: пропускаем, чтобы не исказить звук
+            parts.append(_resample_mono16(pcm, rate, sample_rate) if channels == 1 else pcm)
+        pcm_bytes = b"".join(parts)
 
         if with_effect and pcm_bytes:
             pcm_bytes = _apply_jarvis_effect(pcm_bytes, sample_rate, channels=channels)
@@ -216,7 +396,22 @@ class VoiceManager:
             except Exception:
                 pass
             if not stopped.is_set():
-                engine.say(text)
+                segments = split_by_language(text)
+                if any(lang == "en" for lang, _ in segments):
+                    en_id = self._pick_pyttsx3_voice_id(engine, english=True)
+                    ru_id = self._pick_pyttsx3_voice_id(engine, english=False)
+                    if en_id:
+                        for lang, part in segments:
+                            if not _is_speakable(part):
+                                continue
+                            voice_id = en_id if lang == "en" else ru_id
+                            if voice_id:
+                                engine.setProperty("voice", voice_id)
+                            engine.say(part)
+                    else:
+                        engine.say(text)
+                else:
+                    engine.say(text)
                 engine.runAndWait()
         except Exception as exc:
             print("Ошибка синтеза речи:", exc)
