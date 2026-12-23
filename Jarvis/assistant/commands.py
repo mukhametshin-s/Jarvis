@@ -22,7 +22,7 @@ from urllib.parse import quote_plus
 import psutil
 from PIL import ImageGrab
 
-from config import load_tasks, plural, save_tasks
+from config import FILE_LOCK, load_tasks, plural, save_tasks
 
 
 # =========================================================
@@ -61,12 +61,21 @@ def timer_finished(label=""):
     speak_timer_finished(label)
 
 
+MAX_TIMER_SECONDS = 7 * 24 * 3600
+
+
 def start_timer(seconds, label=""):
 
     global active_timer
     global timer_end_time
 
-    if seconds <= 0:
+    if (
+        isinstance(seconds, bool)
+        or not isinstance(seconds, (int, float))
+        or not math.isfinite(seconds)
+        or seconds <= 0
+        or seconds > MAX_TIMER_SECONDS
+    ):
 
         return False
 
@@ -304,23 +313,23 @@ def extract_timer_seconds(text):
         text
     )
 
-    if (
-        "полчаса" in text
-    ):
-
-        return 30 * 60
-
-    if (
-        "полминуты" in text
-    ):
-
-        return 30
-
     text = replace_number_words(
         text
     )
 
     total_seconds = 0
+
+    if "полчаса" in text:
+        total_seconds += 30 * 60
+
+    if "полторы минуты" in text:
+        total_seconds += 90
+
+    if "полтора часа" in text:
+        total_seconds += 90 * 60
+
+    if "полминуты" in text:
+        total_seconds += 30
 
     hour_match = re.search(
         r"(\d+(?:[.,]\d+)?)\s*(?:час|часа|часов)",
@@ -376,23 +385,17 @@ def extract_timer_seconds(text):
             seconds
         )
 
+    if not hour_match and re.search(r"\bна час\b", text):
+
+        total_seconds += 3600
+
+    if not minute_match and re.search(r"\bна минуту\b", text):
+
+        total_seconds += 60
+
     if total_seconds > 0:
 
         return total_seconds
-
-    if re.search(
-        r"\bна час\b",
-        text
-    ):
-
-        return 3600
-
-    if re.search(
-        r"\bна минуту\b",
-        text
-    ):
-
-        return 60
 
     simple_number = re.fullmatch(
         r"\d+",
@@ -626,6 +629,36 @@ KNOWN_PROCESSES = {
         "firefox.exe"
     ],
 
+    "файрфокс": [
+        "firefox.exe"
+    ],
+
+    "блокнот": [
+        "notepad.exe"
+    ],
+
+    "notepad": [
+        "notepad.exe"
+    ],
+
+    "калькулятор": [
+        "calculatorapp.exe",
+        "calc.exe"
+    ],
+
+    "calculator": [
+        "calculatorapp.exe",
+        "calc.exe"
+    ],
+
+    "пейнт": [
+        "mspaint.exe"
+    ],
+
+    "paint": [
+        "mspaint.exe"
+    ],
+
     "дота": [
         "dota2.exe"
     ],
@@ -806,8 +839,9 @@ def launch_app(app_name):
                 ["calc.exe"]
             )
 
-        elif app_path.lower().endswith(
-            "update.exe"
+        elif (
+            app_path.lower().endswith("update.exe")
+            and "discord" in app_path.lower()
         ):
 
             subprocess.Popen(
@@ -860,9 +894,26 @@ def launch_unknown_app(app_name):
 # WINDOWS ОКНА
 # =========================================================
 
+def _configure_user32_windows(user32):
+    """Задаёт argtypes/restype для корректной работы с 64-битными HWND."""
+    hwnd_t = ctypes.c_void_p
+    try:
+        user32.IsWindowVisible.argtypes = [hwnd_t]
+        user32.IsWindowVisible.restype = ctypes.c_bool
+        user32.GetWindowTextLengthW.argtypes = [hwnd_t]
+        user32.GetWindowTextLengthW.restype = ctypes.c_int
+        user32.GetWindowTextW.argtypes = [hwnd_t, ctypes.c_wchar_p, ctypes.c_int]
+        user32.GetWindowTextW.restype = ctypes.c_int
+        user32.GetWindowThreadProcessId.argtypes = [hwnd_t, ctypes.POINTER(ctypes.c_ulong)]
+        user32.GetWindowThreadProcessId.restype = ctypes.c_ulong
+    except (AttributeError, TypeError):
+        pass
+
+
 def get_window_titles():
 
     user32 = ctypes.windll.user32
+    _configure_user32_windows(user32)
 
     EnumWindows = user32.EnumWindows
     EnumWindowsProc = ctypes.WINFUNCTYPE(
@@ -932,6 +983,7 @@ def get_process_name_from_window(
 ):
 
     user32 = ctypes.windll.user32
+    _configure_user32_windows(user32)
 
     process_id = ctypes.c_ulong()
 
@@ -1152,9 +1204,23 @@ def safe_calculate(expression):
 
             if (
                 not isinstance(exponent, ast.Constant)
+                or isinstance(exponent.value, bool)
                 or not isinstance(exponent.value, (int, float))
+                or not math.isfinite(exponent.value)
             ):
 
+                return None
+
+            base = node.left
+            if isinstance(base, ast.UnaryOp):
+                base = base.operand
+            if (
+                isinstance(base, ast.Constant)
+                and not isinstance(base.value, bool)
+                and isinstance(base.value, (int, float))
+                and abs(base.value) > 10 ** 18
+                and abs(exponent.value) > 2
+            ):
                 return None
 
             exponent_budget *= max(abs(exponent.value), 1)
@@ -1168,9 +1234,10 @@ def safe_calculate(expression):
             ast.Constant
         ):
 
-            if not isinstance(
-                node.value,
-                (int, float)
+            if (
+                isinstance(node.value, bool)
+                or not isinstance(node.value, (int, float))
+                or not math.isfinite(node.value)
             ):
 
                 return None
@@ -1242,9 +1309,16 @@ def extract_math_expression(text):
         trigger.end():
     ]
 
-    expression = expression.replace(
-        " процентов от ",
-        "% "
+    expression = re.sub(
+        r"\bпроцент(?:а|ов)?\s+от\b",
+        " % ",
+        expression
+    )
+
+    expression = re.sub(
+        r"%\s*от\s+",
+        " % ",
+        expression
     )
 
     expression = replace_number_words(
@@ -1283,12 +1357,6 @@ def extract_math_expression(text):
     )
 
     expression = re.sub(
-        r"(\d+(?:\.\d+)?)\s*%\s+(\d+(?:\.\d+)?)",
-        r"(\1 / 100) * \2",
-        expression
-    )
-
-    expression = re.sub(
         r"[^0-9+\-*/().%\s]",
         "",
         expression
@@ -1296,7 +1364,7 @@ def extract_math_expression(text):
 
     expression = expression.strip()
 
-    if not expression:
+    if not expression or not re.search(r"[+\-*/%]", expression):
 
         return None
 
@@ -1307,29 +1375,38 @@ def extract_math_expression(text):
 # ЗАДАЧИ
 # =========================================================
 
+MAX_TASKS = 200
+MAX_TASK_LEN = 300
+
+
 def add_task(task_text):
 
-    task_text = task_text.strip()
+    task_text = str(task_text or "").strip()[:MAX_TASK_LEN]
 
     if not task_text:
 
         return "Не понял, какую задачу добавить."
 
-    tasks = load_tasks()
+    with FILE_LOCK:
 
-    tasks.append(
-        {
-            "text": task_text,
-            "created": datetime.now().isoformat(
-                timespec="minutes"
-            ),
-            "done": False
-        }
-    )
+        tasks = load_tasks()
 
-    save_tasks(
-        tasks
-    )
+        if len(tasks) >= MAX_TASKS:
+            return "Список задач переполнен. Сначала отметьте старые задачи выполненными."
+
+        tasks.append(
+            {
+                "text": task_text,
+                "created": datetime.now().isoformat(
+                    timespec="minutes"
+                ),
+                "done": False
+            }
+        )
+
+        save_tasks(
+            tasks
+        )
 
     return (
         f"Добавил задачу: {task_text}."
@@ -1375,8 +1452,6 @@ def get_today_tasks():
 
 def complete_task(task_text):
 
-    tasks = load_tasks()
-
     task_text = normalize_text(
         task_text
     )
@@ -1385,26 +1460,30 @@ def complete_task(task_text):
 
         return "Не понял, какую задачу отметить."
 
-    for task in tasks:
+    with FILE_LOCK:
 
-        if task.get("done", False):
+        tasks = load_tasks()
 
-            continue
+        for task in tasks:
 
-        if task_text in normalize_text(
-            task.get("text", "")
-        ):
+            if task.get("done", False):
 
-            task["done"] = True
+                continue
 
-            save_tasks(
-                tasks
-            )
+            if task_text in normalize_text(
+                task.get("text", "")
+            ):
 
-            return (
-                f"Отметил выполненной: "
-                f"{task['text']}."
-            )
+                task["done"] = True
+
+                save_tasks(
+                    tasks
+                )
+
+                return (
+                    f"Отметил выполненной: "
+                    f"{task['text']}."
+                )
 
     return (
         "Не нашёл такую активную задачу."
@@ -1445,9 +1524,17 @@ SEARCH_ROOTS = [
 
     Path.home() / "Downloads",
 
+    Path.home() / "Документы",
+
+    Path.home() / "Рабочий стол",
+
     Path.home() / "OneDrive" / "Документы",
 
-    Path.home() / "OneDrive" / "Desktop"
+    Path.home() / "OneDrive" / "Documents",
+
+    Path.home() / "OneDrive" / "Desktop",
+
+    Path.home() / "OneDrive" / "Рабочий стол"
 ]
 
 
@@ -1532,8 +1619,10 @@ def format_file_search_results(
             f"{path.name}."
         )
 
+    found_word = plural(len(results), "файл", "файла", "файлов")
+
     return (
-        f"Нашёл {len(results)} файлов. "
+        f"Нашёл {len(results)} {found_word}. "
         f"Самый подходящий: "
         f"{results[0].name}, "
         f"папка {results[0].parent.name}."
@@ -1892,31 +1981,46 @@ def close_app(app_name):
 
 def lock_windows():
 
-    ctypes.windll.user32.LockWorkStation()
+    try:
+        ctypes.windll.user32.LockWorkStation()
+        return True
+    except (AttributeError, OSError) as error:
+        print("Ошибка блокировки Windows:", error)
+        return False
 
 
 def shutdown_windows():
 
-    subprocess.Popen(
-        [
-            "shutdown",
-            "/s",
-            "/t",
-            "0"
-        ]
-    )
+    try:
+        subprocess.Popen(
+            [
+                "shutdown",
+                "/s",
+                "/t",
+                "5"
+            ]
+        )
+        return True
+    except OSError as error:
+        print("Ошибка выключения Windows:", error)
+        return False
 
 
 def restart_windows():
 
-    subprocess.Popen(
-        [
-            "shutdown",
-            "/r",
-            "/t",
-            "0"
-        ]
-    )
+    try:
+        subprocess.Popen(
+            [
+                "shutdown",
+                "/r",
+                "/t",
+                "5"
+            ]
+        )
+        return True
+    except OSError as error:
+        print("Ошибка перезагрузки Windows:", error)
+        return False
 
 
 # =========================================================
@@ -1959,8 +2063,7 @@ def handle_command(text):
     # =====================================================
 
     if (
-        text.startswith("список команд")
-        or text.startswith("список коман")
+        text.startswith("список коман")
         or text.startswith("покажи команд")
         or "какие команды ты знаешь" in text
         or text == "что ты умеешь"
@@ -2037,6 +2140,8 @@ def handle_command(text):
                 f"{format_duration(timer_seconds)}."
             )
 
+        return "Не удалось поставить таймер: проверьте длительность."
+
     # =====================================================
     # ЧТО ОТКРЫТО
     # =====================================================
@@ -2060,7 +2165,7 @@ def handle_command(text):
         if len(apps) == 1:
 
             return (
-                f"Сейчас открыт {apps[0]}."
+                f"Сейчас запущено приложение: {apps[0]}."
             )
 
         return (
@@ -2246,20 +2351,10 @@ def handle_command(text):
         )
     ):
 
-        task = text.replace(
-            "отметь ",
+        task = re.sub(
+            r"\s+(?:выполненной|выполнено)$",
             "",
-            1
-        )
-
-        task = task.replace(
-            " выполненной",
-            ""
-        )
-
-        task = task.replace(
-            " выполнено",
-            ""
+            text[len("отметь "):].strip()
         )
 
         return complete_task(
@@ -2294,11 +2389,9 @@ def handle_command(text):
             "поищи файл "
         ]:
 
-            query = query.replace(
-                prefix,
-                "",
-                1
-            )
+            if query.startswith(prefix):
+                query = query[len(prefix):]
+                break
 
         return format_file_search_results(
             query
@@ -2369,11 +2462,17 @@ def handle_command(text):
     # ОТКРЫТИЕ ПРИЛОЖЕНИЙ
     # =====================================================
 
-    if (
-        "открой браузер" in text
-        or "открой яндекс" in text
-        or "открой яндекс браузер" in text
-    ):
+    clean_cmd = re.sub(r"^(?:пожалуйста\s+)+", "", text)
+    clean_cmd = re.sub(r"(?:\s+пожалуйста)+$", "", clean_cmd).strip()
+
+    if clean_cmd in [
+        "открой браузер",
+        "открой яндекс",
+        "открой яндекс браузер",
+        "запусти браузер",
+        "запусти яндекс",
+        "запусти яндекс браузер",
+    ]:
 
         if launch_app(
             "браузер"
@@ -2396,22 +2495,21 @@ def handle_command(text):
     # DOTA 2
     # =====================================================
 
-    if text in [
+    if clean_cmd in [
         "дота",
         "дота 2",
         "dota 2",
-        "dota2"
-    ] or (
-        "открой dota 2" in text
-        or "запусти dota 2" in text
-        or "включи dota 2" in text
-        or "открой доту 2" in text
-        or "запусти доту 2" in text
-        or "включи доту 2" in text
-        or "открой доту" in text
-        or "запусти доту" in text
-        or "включи доту" in text
-    ):
+        "dota2",
+        "открой dota 2",
+        "запусти dota 2",
+        "включи dota 2",
+        "открой доту 2",
+        "запусти доту 2",
+        "включи доту 2",
+        "открой доту",
+        "запусти доту",
+        "включи доту",
+    ]:
 
         if launch_app(
             "дота 2"
@@ -2437,10 +2535,12 @@ def handle_command(text):
         "vs code",
     ]:
 
-        if (
-            f"открой {app_name}" in text
-            or text == app_name
-        ):
+        if clean_cmd in [
+            app_name,
+            f"открой {app_name}",
+            f"запусти {app_name}",
+            f"включи {app_name}",
+        ]:
 
             launched = launch_app(app_name)
 
@@ -2485,16 +2585,27 @@ def handle_command(text):
         "visual studio code",
         "chrome",
         "хром",
+        "edge",
+        "эдж",
+        "firefox",
+        "фаерфокс",
+        "файрфокс",
+        "блокнот",
+        "notepad",
+        "калькулятор",
+        "calculator",
+        "пейнт",
+        "paint",
         "дота",
         "дота 2",
         "dota 2",
         "dota2"
     ]:
 
-        if (
-            f"закрой {app_name}" in text
-            or f"выключи {app_name}" in text
-        ):
+        if clean_cmd in [
+            f"закрой {app_name}",
+            f"выключи {app_name}",
+        ]:
 
             if close_app(
                 app_name
@@ -2516,6 +2627,17 @@ def handle_command(text):
                     "visual studio code": "VS Code",
                     "chrome": "Google Chrome",
                     "хром": "Google Chrome",
+                    "edge": "Microsoft Edge",
+                    "эдж": "Microsoft Edge",
+                    "firefox": "Firefox",
+                    "фаерфокс": "Firefox",
+                    "файрфокс": "Firefox",
+                    "блокнот": "Блокнот",
+                    "notepad": "Блокнот",
+                    "калькулятор": "Калькулятор",
+                    "calculator": "Калькулятор",
+                    "пейнт": "Paint",
+                    "paint": "Paint",
                     "дота": "Dota 2",
                     "дота 2": "Dota 2",
                     "dota 2": "Dota 2",
@@ -2550,23 +2672,23 @@ def handle_command(text):
     # WINDOWS
     # =====================================================
 
-    if (
-        "заблокируй компьютер" in text
-        or "заблокируй виндовс" in text
-    ):
+    if clean_cmd in [
+        "заблокируй компьютер",
+        "заблокируй виндовс",
+    ]:
 
-        lock_windows()
-
-        return "Блокирую компьютер."
+        if lock_windows():
+            return "Блокирую компьютер."
+        return "Не удалось заблокировать компьютер."
 
     # =====================================================
     # ВЫКЛЮЧЕНИЕ
     # =====================================================
 
-    if (
-        "выключи компьютер" in text
-        or "выключи пк" in text
-    ):
+    if clean_cmd in [
+        "выключи компьютер",
+        "выключи пк",
+    ]:
 
         return (
             "__CONFIRM_SHUTDOWN__"
@@ -2576,10 +2698,10 @@ def handle_command(text):
     # ПЕРЕЗАГРУЗКА
     # =====================================================
 
-    if (
-        "перезагрузи компьютер" in text
-        or "перезагрузи пк" in text
-    ):
+    if clean_cmd in [
+        "перезагрузи компьютер",
+        "перезагрузи пк",
+    ]:
 
         return (
             "__CONFIRM_RESTART__"
@@ -2635,10 +2757,12 @@ def handle_command(text):
     # YOUTUBE
     # =====================================================
 
-    if (
-        "открой youtube" in text
-        or "открой ютуб" in text
-    ):
+    if clean_cmd in [
+        "открой youtube",
+        "открой ютуб",
+        "запусти youtube",
+        "запусти ютуб",
+    ]:
 
         open_youtube()
 
@@ -2690,6 +2814,7 @@ def handle_command(text):
             if status == "error":
                 return f"\u041d\u0435 \u043f\u043e\u043b\u0443\u0447\u0438\u043b\u043e\u0441\u044c \u0437\u0430\u043f\u0443\u0441\u0442\u0438\u0442\u044c {app_name}."
 
-            return f"\u041d\u0435 \u043d\u0430\u0448\u0451\u043b \u043f\u0440\u0438\u043b\u043e\u0436\u0435\u043d\u0438\u0435 {app_name}."
+            # Не нашли такое приложение — передаём фразу ИИ («включи свет», «открой секрет»).
+            return None
 
     return None

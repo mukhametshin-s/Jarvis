@@ -13,6 +13,7 @@ for _stream in (sys.stdout, sys.stderr):
 import json
 import os
 import queue
+import re
 import datetime
 import threading
 import time
@@ -53,6 +54,7 @@ else:
 # Очередь команд из UI (текстовый ввод или клик по сфере)
 command_queue = queue.Queue()
 command_lock = threading.Lock()
+window_lock = threading.Lock()
 is_running = True
 active_window = None
 tray_icon = None
@@ -60,10 +62,18 @@ pending_action = None
 pending_until = 0
 window_visible = True
 
+SECRET_MASK = "••••••••"
+_SECRET_KEYS = ("gemini_api_key", "openrouter_api_key")
+
 EXIT_WORDS = ["выключись", "заверши работу", "выход из программы", "закройся"]
 SLEEP_WORDS = ["отбой", "пока", "до свидания", "хватит", "спасибо пока", "спи", "усни"]
 INTERRUPT_WORDS = ["стоп", "стой", "замолчи", "молчи", "тихо", "погоди"]
 DEFAULT_ACTIVE_TIMEOUT = 15
+
+
+def _normalize_phrase(text: str) -> str:
+    cleaned = re.sub(r"[.,!?;:—\-]+", " ", str(text or "").lower())
+    return " ".join(cleaned.split())
 
 
 def get_active_timeout():
@@ -134,8 +144,9 @@ def update_ui_state(state: str, text: str = ""):
     """Обновляет состояние сферы и текст в UI через JavaScript."""
     if active_window:
         try:
+            safe_state = json.dumps(str(state or ""), ensure_ascii=False)
             safe_text = json.dumps(text, ensure_ascii=False)
-            active_window.evaluate_js(f"window.updateAssistantState('{state}', {safe_text});")
+            active_window.evaluate_js(f"window.updateAssistantState({safe_state}, {safe_text});")
         except Exception:
             pass
 
@@ -158,12 +169,17 @@ class JarvisJsApi:
 
     def minimize(self):
         global window_visible
-        if active_window:
-            if tray_icon:
-                active_window.hide()
-                window_visible = False
-            else:
-                active_window.minimize()
+        with window_lock:
+            if not active_window:
+                return
+            try:
+                if tray_icon:
+                    active_window.hide()
+                    window_visible = False
+                else:
+                    active_window.minimize()
+            except Exception:
+                pass
 
     def close(self):
         shutdown_app()
@@ -216,6 +232,23 @@ class JarvisJsApi:
 
     def _execute_text_command(self, text: str):
         try:
+            normalized = _normalize_phrase(text)
+            if normalized in EXIT_WORDS:
+                stop_speaking()
+                shutdown_sound()
+                update_ui_state("idle", "Завершаю работу.")
+                speak("Хорошо, завершаю работу.", block=True)
+                shutdown_app()
+                return
+            if normalized in SLEEP_WORDS:
+                stop_speaking()
+                update_ui_state("idle", "Поняла, до связи.")
+                speak("Поняла, до связи.", block=True)
+                return
+            if normalized in INTERRUPT_WORDS:
+                stop_speaking()
+                return_to_idle("Речь прервана.")
+                return
             with command_lock:
                 process_command(text, is_voice=False)
         except Exception:
@@ -236,14 +269,14 @@ class JarvisJsApi:
         settings = load_settings()
         return {
             "ai_provider": settings.get("ai_provider", "auto"),
-            "gemini_api_key": settings.get("gemini_api_key", ""),
+            "gemini_api_key": SECRET_MASK if settings.get("gemini_api_key") else "",
             "gemini_model": settings.get("gemini_model", "gemini-3.5-flash-lite"),
-            "openrouter_api_key": settings.get("openrouter_api_key", ""),
+            "openrouter_api_key": SECRET_MASK if settings.get("openrouter_api_key") else "",
             "openrouter_model": settings.get("openrouter_model", "meta-llama/llama-3.3-70b-instruct"),
             "ollama_url": settings.get("ollama_url", "http://localhost:11434/v1"),
             "ollama_model": settings.get("ollama_model", "qwen3:8b"),
             "microphone_index": settings.get("microphone_index", None),
-            "speech_rate": settings.get("speech_rate", 185),
+            "speech_rate": settings.get("speech_rate", 210),
             "voice_profile": settings.get("voice_profile", "jarvis"),
             "voice_responses": settings.get("voice_responses", True),
             "wake_word": settings.get("wake_word", "Пятница"),
@@ -277,8 +310,19 @@ class JarvisJsApi:
             return {"success": False, "error": f"Неверные значения полей: {fields}.", "fields": errors}
 
         settings = load_settings()
+        old_mic = settings.get("microphone_index")
+        for secret_key in _SECRET_KEYS:
+            if clean.get(secret_key) == SECRET_MASK:
+                clean.pop(secret_key, None)
         settings.update(clean)
         save_settings(settings)
+
+        if "microphone_index" in clean and clean["microphone_index"] != old_mic:
+            try:
+                from assistant.listener import reset_microphone
+                reset_microphone()
+            except Exception:
+                pass
 
         try:
             from assistant.gemini_ai import gemini_brain
@@ -291,6 +335,12 @@ class JarvisJsApi:
 
     def test_api_connection(self, form=None):
         from assistant.connection import check_connection
+        if isinstance(form, dict):
+            form = dict(form)
+            saved = load_settings()
+            for secret_key in _SECRET_KEYS:
+                if form.get(secret_key) == SECRET_MASK:
+                    form[secret_key] = saved.get(secret_key, "")
         return check_connection(form)
 
 
@@ -363,8 +413,10 @@ def _voice_session():
                 speak("Возвращаюсь в режим ожидания.", block=True)
                 break
 
+            normalized = _normalize_phrase(command)
+
             # Завершение работы
-            if any(w in command for w in EXIT_WORDS):
+            if normalized in EXIT_WORDS:
                 stop_speaking()
                 shutdown_sound()
                 update_ui_state("idle", "Завершаю работу.")
@@ -373,14 +425,14 @@ def _voice_session():
                 return
 
             # Уход в сон
-            if any(command.strip(".!?") == w for w in SLEEP_WORDS):
+            if normalized in SLEEP_WORDS:
                 stop_speaking()
                 update_ui_state("idle", "Поняла, до связи.")
                 speak("Поняла, до связи.", block=True)
                 break
 
             # Прерывание речи
-            if any(command.strip(".!?") == w for w in INTERRUPT_WORDS):
+            if normalized in INTERRUPT_WORDS:
                 stop_speaking()
                 update_ui_state("listening", "Молчу. Жду следующую команду.")
                 continue
@@ -406,17 +458,23 @@ def _start_tray_icon(api: JarvisJsApi):
 
         def toggle_window(icon=None, item=None):
             global window_visible
-            if not active_window:
-                return
-            if window_visible:
-                active_window.hide()
-                window_visible = False
-            else:
-                active_window.show()
-                window_visible = True
+            with window_lock:
+                if not active_window:
+                    return
+                try:
+                    if window_visible:
+                        active_window.hide()
+                        window_visible = False
+                    else:
+                        active_window.show()
+                        window_visible = True
+                except Exception:
+                    pass
 
         def activate_assistant(icon=None, item=None):
-            if active_window and not window_visible:
+            with window_lock:
+                should_show = bool(active_window and not window_visible)
+            if should_show:
                 toggle_window()
             api.on_sphere_clicked()
 
@@ -594,9 +652,11 @@ if __name__ == "__main__":
         traceback.print_exc()
         message_box(f"Jarvis аварийно завершился.\n\nЖурнал: {LOG_FILE or 'консоль'}")
     finally:
-        # Все рабочие потоки демонические, но так процесс гарантированно закрывается сразу.
+        shutdown_app()
         try:
             sys.stdout.flush()
+            sys.stderr.flush()
         except Exception:
             pass
-        os._exit(0)
+        if any(not t.daemon for t in threading.enumerate() if t is not threading.current_thread()):
+            os._exit(0)

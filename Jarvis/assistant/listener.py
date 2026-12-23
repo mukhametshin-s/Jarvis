@@ -2,7 +2,10 @@ import math
 import time
 import threading
 import collections
-import msvcrt
+try:
+    import msvcrt
+except ImportError:
+    msvcrt = None
 import audioop
 import speech_recognition as sr
 
@@ -25,6 +28,7 @@ _listening = False
 # Микрофон создаётся не на каждый вызов listen(): sr.Microphone заново опрашивает PyAudio.
 _microphone_lock = threading.Lock()
 _microphone_cache = {}
+_last_noise_adjust = 0.0
 
 
 _last_audio_error = None
@@ -66,12 +70,23 @@ def get_microphone(device_index):
 
 def reset_microphone():
     """Забывает кэш микрофонов (после ошибки захвата устройство могло измениться)."""
+    global _last_noise_adjust
     with _microphone_lock:
         _microphone_cache.clear()
+        _last_noise_adjust = 0.0
+
+
+def _read_audio_chunk(stream, chunk_size):
+    try:
+        return stream.read(chunk_size, exception_on_overflow=False)
+    except TypeError:
+        return stream.read(chunk_size)
 
 
 def check_keyboard_interrupt():
     """Проверяет нажатие любой клавиши для мгновенного прерывания речи."""
+    if msvcrt is None:
+        return False
     if msvcrt.kbhit():
         try:
             # Очищаем буфер нажатых клавиш
@@ -143,9 +158,13 @@ def _listen(timeout=None, phrase_time_limit=None):
     report_audio_error(None)
     try:
         with microphone as source:
-            # Быстрая адаптация к фоновому шуму (только если ассистент не говорит прямо сейчас)
-            if not is_speaking():
-                recognizer.adjust_for_ambient_noise(source, duration=0.2)
+            # Быстрая адаптация к фоновому шуму (только если ассистент не говорит и не прервано)
+            if not is_speaking() and not listen_abort_event.is_set():
+                now_mono = time.monotonic()
+                global _last_noise_adjust
+                if now_mono - _last_noise_adjust >= 30.0:
+                    recognizer.adjust_for_ambient_noise(source, duration=0.2)
+                    _last_noise_adjust = now_mono
 
             seconds_per_buffer = float(source.CHUNK) / source.SAMPLE_RATE
             pause_buffer_count = int(math.ceil(recognizer.pause_threshold / seconds_per_buffer))
@@ -163,7 +182,7 @@ def _listen(timeout=None, phrase_time_limit=None):
 
                 check_keyboard_interrupt()
 
-                buffer = source.stream.read(source.CHUNK)
+                buffer = _read_audio_chunk(source.stream, source.CHUNK)
                 if not buffer:
                     break
 
@@ -172,7 +191,7 @@ def _listen(timeout=None, phrase_time_limit=None):
                     frames.popleft()
 
                 elapsed_time += seconds_per_buffer
-                if timeout and elapsed_time > timeout:
+                if timeout is not None and elapsed_time > timeout:
                     return ""
 
                 energy = audioop.rms(buffer, source.SAMPLE_WIDTH)
@@ -203,7 +222,7 @@ def _listen(timeout=None, phrase_time_limit=None):
 
                 check_keyboard_interrupt()
 
-                buffer = source.stream.read(source.CHUNK)
+                buffer = _read_audio_chunk(source.stream, source.CHUNK)
                 if not buffer:
                     break
 

@@ -1,3 +1,7 @@
+import re
+import time
+import traceback
+
 from assistant.listener import listen
 from config import wake_word, wake_command, load_settings, is_yes
 from assistant.speech import (
@@ -44,7 +48,22 @@ INTERRUPT_WORDS = [
     "погоди"
 ]
 
-ACTIVE_TIMEOUT = load_settings()["active_timeout"]
+DEFAULT_ACTIVE_TIMEOUT = 15
+
+
+def get_active_timeout():
+    try:
+        value = load_settings().get("active_timeout", DEFAULT_ACTIVE_TIMEOUT)
+    except Exception:
+        return DEFAULT_ACTIVE_TIMEOUT
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or value <= 0:
+        return DEFAULT_ACTIVE_TIMEOUT
+    return value
+
+
+def _normalize_phrase(text: str) -> str:
+    cleaned = re.sub(r"[.,!?;:—\-]+", " ", str(text or "").lower())
+    return " ".join(cleaned.split())
 
 
 def main():
@@ -55,7 +74,12 @@ def main():
         print(f"💤 Жду активации: скажите «{wake_word()}»...")
 
         while True:
-            text = listen(timeout=None)
+            try:
+                text = listen(timeout=None)
+            except Exception:
+                traceback.print_exc()
+                time.sleep(0.5)
+                continue
 
             if not text:
                 continue
@@ -71,94 +95,111 @@ def main():
 
                 # Цикл активного непрерывного диалога
                 while True:
-                    if not command:
-                        print(f"🟢 Диалог активен (жду реплику {ACTIVE_TIMEOUT} сек)...")
-                        command = listen(timeout=ACTIVE_TIMEOUT)
+                    try:
+                        if not command:
+                            timeout = get_active_timeout()
+                            print(f"🟢 Диалог активен (жду реплику {timeout} сек)...")
+                            command = listen(timeout=timeout)
 
-                    if not command:
-                        # Если пользователь молчит дольше таймаута — уходим в режим сна
-                        stop_speaking()
-                        beep()
-                        print("💤 Диалог завершен по таймауту. Перехожу в режим ожидания.")
-                        speak("Возвращаюсь в режим ожидания.", block=True)
-                        print(f"\n💤 Жду слово «{wake_word()}»...")
-                        break
+                        if not command:
+                            # Если пользователь молчит дольше таймаута — уходим в режим сна
+                            stop_speaking()
+                            beep()
+                            print("💤 Диалог завершен по таймауту. Перехожу в режим ожидания.")
+                            speak("Возвращаюсь в режим ожидания.", block=True)
+                            print(f"\n💤 Жду слово «{wake_word()}»...")
+                            break
 
-                    # Если пользователь хочет полностью завершить приложение
-                    if any(w in command for w in EXIT_WORDS):
-                        stop_speaking()
-                        shutdown_sound()
-                        speak("Хорошо, завершаю работу.", block=True)
-                        raise SystemExit
+                        normalized = _normalize_phrase(command)
 
-                    # Если пользователь хочет отправить ассистента в сон
-                    if any(command.strip(".!?") == w for w in SLEEP_WORDS):
-                        stop_speaking()
-                        speak("Поняла, до связи.", block=True)
-                        print(f"\n💤 Жду слово «{wake_word()}»...")
-                        break
-
-                    # Если пользователь сказал просто прервать речь ("Стоп", "Замолчи", "Тихо")
-                    if any(command.strip(".!?") == w for w in INTERRUPT_WORDS):
-                        stop_speaking()
-                        print("⏹️ Речь прервана по просьбе пользователя.")
-                        command = None
-                        continue
-
-                    stripped = wake_command(command)
-                    if stripped is not None:
-                        command = stripped
-
-                    if not command:
-                        speak("Да, я слушаю.", block=False)
-                        continue
-
-                    print("📋 Обработка запроса:", command)
-
-                    command_response = route_command(command)
-
-                    if command_response == "__HELP_TOPICS__":
-                        speak("На какую тему вы бы хотели посмотреть команды?", block=False)
-                        topic = listen(timeout=10)
-                        if topic:
-                            help_response = get_help_for_topic(topic)
-                            speak(help_response, block=False)
-                        command = None
-                        continue
-
-                    if command_response == "__CONFIRM_SHUTDOWN__":
-                        speak("Вы уверены, что хотите выключить компьютер?", block=True)
-                        confirmation = listen(timeout=10)
-                        if is_yes(confirmation):
+                        # Если пользователь хочет полностью завершить приложение
+                        if normalized in EXIT_WORDS:
+                            stop_speaking()
                             shutdown_sound()
-                            speak("Выключаю компьютер.", block=True)
-                            shutdown_windows()
+                            speak("Хорошо, завершаю работу.", block=True)
                             raise SystemExit
-                        speak("Отмена.", block=False)
-                        command = None
-                        continue
 
-                    if command_response == "__CONFIRM_RESTART__":
-                        speak("Вы уверены, что хотите перезагрузить компьютер?", block=True)
-                        confirmation = listen(timeout=10)
-                        if is_yes(confirmation):
-                            shutdown_sound()
-                            speak("Перезагружаю компьютер.", block=True)
-                            restart_windows()
-                            raise SystemExit
-                        speak("Отмена.", block=False)
-                        command = None
-                        continue
+                        # Если пользователь хочет отправить ассистента в сон
+                        if normalized in SLEEP_WORDS:
+                            stop_speaking()
+                            speak("Поняла, до связи.", block=True)
+                            print(f"\n💤 Жду слово «{wake_word()}»...")
+                            break
 
-                    if command_response:
-                        beep()
-                        speak(command_response, block=False)
-                        command = None
-                        continue
+                        # Если пользователь сказал просто прервать речь ("Стоп", "Замолчи", "Тихо")
+                        if normalized in INTERRUPT_WORDS:
+                            stop_speaking()
+                            print("⏹️ Речь прервана по просьбе пользователя.")
+                            command = None
+                            continue
 
-                    error_sound()
-                    speak("Я пока не умею это делать.", block=False)
-                    command = None
+                        stripped = wake_command(command)
+                        if stripped is not None:
+                            command = stripped
+
+                        if not command:
+                            speak("Да, я слушаю.", block=False)
+                            continue
+
+                        print("📋 Обработка запроса:", command)
+
+                        command_response = route_command(command)
+
+                        if command_response == "__HELP_TOPICS__":
+                            speak("На какую тему вы бы хотели посмотреть команды?", block=False)
+                            topic = listen(timeout=10)
+                            if topic:
+                                help_response = get_help_for_topic(topic)
+                                speak(help_response, block=False)
+                            command = None
+                            continue
+
+                        if command_response == "__CONFIRM_SHUTDOWN__":
+                            speak("Вы уверены, что хотите выключить компьютер?", block=True)
+                            confirmation = listen(timeout=10)
+                            if is_yes(confirmation):
+                                shutdown_sound()
+                                speak("Выключаю компьютер.", block=True)
+                                if shutdown_windows():
+                                    raise SystemExit
+                                error_sound()
+                                speak("Не удалось выключить компьютер.", block=False)
+                            else:
+                                speak("Отмена.", block=False)
+                            command = None
+                            continue
+
+                        if command_response == "__CONFIRM_RESTART__":
+                            speak("Вы уверены, что хотите перезагрузить компьютер?", block=True)
+                            confirmation = listen(timeout=10)
+                            if is_yes(confirmation):
+                                shutdown_sound()
+                                speak("Перезагружаю компьютер.", block=True)
+                                if restart_windows():
+                                    raise SystemExit
+                                error_sound()
+                                speak("Не удалось перезагрузить компьютер.", block=False)
+                            else:
+                                speak("Отмена.", block=False)
+                            command = None
+                            continue
+
+                        if command_response:
+                            beep()
+                            speak(command_response, block=False)
+                            command = None
+                            continue
+
+                        error_sound()
+                        speak("Я пока не умею это делать.", block=False)
+                        command = None
+                    except (KeyboardInterrupt, SystemExit):
+                        raise
+                    except Exception:
+                        traceback.print_exc()
+                        error_sound()
+                        command = None
+                        time.sleep(0.5)
 
     except KeyboardInterrupt:
         stop_speaking()

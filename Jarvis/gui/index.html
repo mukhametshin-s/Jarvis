@@ -542,7 +542,7 @@
                 <option value="auto">🔄 Автоматический (Gemini -> OpenRouter -> Ollama)</option>
                 <option value="gemini">⚡ Google Gemini (Облако, быстро)</option>
                 <option value="openrouter">🌐 OpenRouter (Llama 3.3 / DeepSeek)</option>
-                <option value="ollama">💻 Локальная Ollama (Диск E:, Оффлайн)</option>
+                <option value="ollama">💻 Локальная Ollama (Оффлайн)</option>
             </select>
         </div>
 
@@ -575,7 +575,7 @@
         </div>
 
         <!-- Секция Ollama -->
-        <div class="section-divider">3. ЛОКАЛЬНАЯ OLLAMA (ДИСК E:)</div>
+        <div class="section-divider">3. ЛОКАЛЬНАЯ OLLAMA</div>
         <div class="form-group">
             <label class="form-label">URL сервера Ollama:</label>
             <input type="text" id="cfgOllamaUrl" class="form-input" value="http://localhost:11434/v1">
@@ -589,12 +589,12 @@
         <div class="section-divider">4. ГОЛОС И МИКРОФОН</div>
         <div class="form-group">
             <label class="form-label">Слово активации:</label>
-            <input type="text" id="cfgWake" class="form-input" maxlength="48">
+            <input type="text" id="cfgWake" class="form-input" maxlength="50">
         </div>
         <div class="form-group">
             <label class="form-label">Профиль голоса:</label>
             <select id="cfgVoiceProfile" class="form-select">
-                <option value="jarvis">🤖 Д.Ж.А.Р.В.И.С. (Мужской баритон + AI-эффект)</option>
+                <option value="jarvis">🤖 Мужской баритон + AI-эффект</option>
                 <option value="pavel">🎙 Мужской голос (Pavel, чистый)</option>
                 <option value="default">🔊 Стандартный голос Windows (Irina)</option>
             </select>
@@ -606,8 +606,8 @@
             </select>
         </div>
         <div class="form-group">
-            <label class="form-label">Скорость речи (слов/мин): <span id="cfgSpeechRateVal">185</span></label>
-            <input type="range" id="cfgSpeechRate" min="120" max="260" step="5" value="185" oninput="document.getElementById('cfgSpeechRateVal').textContent = this.value" style="width:100%;">
+            <label class="form-label">Скорость речи (слов/мин): <span id="cfgSpeechRateVal">210</span></label>
+            <input type="range" id="cfgSpeechRate" min="120" max="260" step="5" value="210" oninput="document.getElementById('cfgSpeechRateVal').textContent = this.value" style="width:100%;">
         </div>
         <div class="form-group" style="display:flex;align-items:center;gap:8px;">
             <input type="checkbox" id="cfgVoiceResponses" checked>
@@ -634,13 +634,14 @@
         // СОСТОЯНИЯ АССИСТЕНТА
         // ===================================================================
         let currentState = 'idle';
-        let voiceWaveLevel = 0.0;
+        let historyLoaded = false;
+        let userSentMessage = false;
+        let closeModalTimer = null;
 
         const stateTag = document.getElementById('stateTag');
         const stateTitle = document.getElementById('stateTitle');
         const statusDot = document.getElementById('statusDot');
-        const dialogAuthor = document.getElementById('dialogAuthor');
-        const dialogText = document.getElementById('dialogText');
+        const dialogBox = document.getElementById('dialogBox');
         const textInput = document.getElementById('textInput');
         const settingsModal = document.getElementById('settingsModal');
         const cfgStatus = document.getElementById('cfgStatus');
@@ -876,12 +877,16 @@
                 stateTitle.textContent = 'Ответ ассистента';
                 stateTitle.style.color = '#ffffff';
                 statusDot.style.background = '#00f0ff';
+                statusDot.style.boxShadow = '0 0 12px #00f0ff';
             }
         };
 
         function loadInitialDialogHistory() {
+            if (historyLoaded || userSentMessage) return;
             if (window.pywebview && window.pywebview.api && window.pywebview.api.get_dialog_history) {
+                historyLoaded = true;
                 window.pywebview.api.get_dialog_history().then(history => {
+                    if (userSentMessage) return;
                     if (Array.isArray(history) && history.length > 0) {
                         dialogBox.innerHTML = '';
                         history.forEach(item => {
@@ -889,7 +894,10 @@
                             window.appendMessage(role, item.content, item.timestamp);
                         });
                     }
-                }).catch(e => console.log('History load:', e));
+                }).catch(e => {
+                    historyLoaded = false;
+                    console.log('History load:', e);
+                });
             }
         }
 
@@ -900,7 +908,12 @@
         // УПРАВЛЕНИЕ НАСТРОЙКАМИ API (MODAL)
         // ===================================================================
         function openSettingsModal() {
+            if (closeModalTimer) {
+                clearTimeout(closeModalTimer);
+                closeModalTimer = null;
+            }
             settingsModal.style.display = 'flex';
+            cfgStatus.style.color = '#38ffff';
             cfgStatus.textContent = 'Загрузка текущих настроек...';
 
             if (window.pywebview && window.pywebview.api) {
@@ -910,8 +923,8 @@
 
                 Promise.all([loadDevices, window.pywebview.api.get_settings()]).then(([devices, data]) => {
                     const micSelect = document.getElementById('cfgMicIndex');
+                    micSelect.replaceChildren(new Option('Системный микрофон', ''));
                     if (devices && Array.isArray(devices.microphones) && devices.microphones.length > 0) {
-                        micSelect.replaceChildren(new Option('Системный микрофон', ''));
                         devices.microphones.forEach(m => {
                             const opt = document.createElement('option');
                             opt.value = String(m.index);
@@ -928,23 +941,37 @@
                         document.getElementById('cfgOllamaUrl').value = data.ollama_url || 'http://localhost:11434/v1';
                         document.getElementById('cfgOllamaModel').value = data.ollama_model || 'qwen3:8b';
                         if (data.microphone_index !== undefined && data.microphone_index !== null) {
-                            micSelect.value = String(data.microphone_index);
+                            const wantedMic = String(data.microphone_index);
+                            const exists = Array.from(micSelect.options).some(opt => opt.value === wantedMic);
+                            micSelect.value = exists ? wantedMic : '';
+                        } else {
+                            micSelect.value = '';
                         }
-                        document.getElementById('cfgWake').value = data.wake_word || 'Пятница';
+                        const wake = data.wake_word || 'Пятница';
+                        document.getElementById('cfgWake').value = wake;
+                        if (currentState === 'idle') {
+                            stateTitle.textContent = `Скажите «${wake}»`;
+                        }
                         document.getElementById('cfgVoiceProfile').value = data.voice_profile || 'jarvis';
-                        const rate = data.speech_rate || 185;
+                        const rate = data.speech_rate || 210;
                         document.getElementById('cfgSpeechRate').value = rate;
                         document.getElementById('cfgSpeechRateVal').textContent = rate;
                         document.getElementById('cfgVoiceResponses').checked = data.voice_responses !== false;
+                        cfgStatus.style.color = '#38ffff';
                         cfgStatus.textContent = 'Готово к редактированию.';
                     }
                 }).catch(err => {
+                    cfgStatus.style.color = '#ff3c5a';
                     cfgStatus.textContent = 'Ошибка загрузки: ' + err;
                 });
             }
         }
 
         function closeSettingsModal() {
+            if (closeModalTimer) {
+                clearTimeout(closeModalTimer);
+                closeModalTimer = null;
+            }
             settingsModal.style.display = 'none';
         }
 
@@ -971,11 +998,18 @@
         }
 
         function saveSettingsFromUI() {
+            const wakeWord = document.getElementById('cfgWake').value.trim();
+            if (!wakeWord) {
+                cfgStatus.style.color = '#ff3c5a';
+                cfgStatus.textContent = 'Ошибка: слово активации не может быть пустым.';
+                return;
+            }
+            cfgStatus.style.color = '#38ffff';
             cfgStatus.textContent = 'Сохранение настроек...';
             const payload = {
                 ...providerSettings(),
                 microphone_index: micSelectValue(),
-                wake_word: document.getElementById('cfgWake').value.trim() || 'Пятница',
+                wake_word: wakeWord,
                 voice_profile: document.getElementById('cfgVoiceProfile').value,
                 speech_rate: parseInt(document.getElementById('cfgSpeechRate').value, 10),
                 voice_responses: document.getElementById('cfgVoiceResponses').checked,
@@ -986,7 +1020,11 @@
                     if (res && res.success) {
                         cfgStatus.style.color = '#00ffaa';
                         cfgStatus.textContent = '✓ Настройки успешно сохранены!';
-                        setTimeout(() => { closeSettingsModal(); }, 1200);
+                        if (currentState === 'idle') {
+                            stateTitle.textContent = `Скажите «${wakeWord}»`;
+                        }
+                        if (closeModalTimer) clearTimeout(closeModalTimer);
+                        closeModalTimer = setTimeout(() => { closeSettingsModal(); }, 1200);
                     } else {
                         cfgStatus.style.color = '#ff3c5a';
                         cfgStatus.textContent = 'Ошибка: ' + (res ? res.error : 'Неизвестно');
@@ -1032,12 +1070,15 @@
         function sendInputText() {
             const val = textInput.value.trim();
             if (!val) return;
+            if (!(window.pywebview && window.pywebview.api && window.pywebview.api.send_text)) {
+                appendMessage('СИСТЕМА', 'Приложение ещё загружается, попробуйте через секунду.');
+                return;
+            }
+            userSentMessage = true;
             textInput.value = '';
             appendMessage('ВЫ ⌨', val);
             updateAssistantState('thinking', 'Пятница думает...');
-            if (window.pywebview && window.pywebview.api) {
-                window.pywebview.api.send_text(val);
-            }
+            window.pywebview.api.send_text(val);
         }
 
         function handleKey(e) {

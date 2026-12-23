@@ -15,23 +15,27 @@ _ONECORE_PAVEL_TOKEN = (
 )
 
 
-def _apply_jarvis_effect(pcm_bytes: bytes, sample_rate: int = 22050) -> bytes:
+def _apply_jarvis_effect(pcm_bytes: bytes, sample_rate: int = 22050, channels: int = 1) -> bytes:
     """Добавляет лёгкий студийный/AI-резонанс в стиле J.A.R.V.I.S. (глубина + чёткость)."""
+    if not pcm_bytes or len(pcm_bytes) % 2 != 0:
+        return pcm_bytes
+    channels = max(1, int(channels or 1))
     samples = array.array("h")
     samples.frombytes(pcm_bytes)
     n = len(samples)
     if n == 0:
         return pcm_bytes
 
-    delay = max(1, int(sample_rate * 0.013))  # ~13 мс микро-отражение
+    delay = max(1, int(sample_rate * 0.013)) * channels  # ~13 мс микро-отражение
     out = array.array("h", [0]) * n
-    prev = 0
+    prev = [0] * channels
     for i in range(n):
+        ch = i % channels
         x = samples[i]
         echo = samples[i - delay] if i >= delay else 0
         # 86% основной сигнал + 16% микро-резонанс + 8% чёткость высоких частот
-        val = int(x * 0.86 + echo * 0.16 + (x - prev) * 0.08)
-        prev = x
+        val = int(x * 0.86 + echo * 0.16 + (x - prev[ch]) * 0.08)
+        prev[ch] = x
         if val > 32767:
             val = 32767
         elif val < -32768:
@@ -43,10 +47,11 @@ def _apply_jarvis_effect(pcm_bytes: bytes, sample_rate: int = 22050) -> bytes:
 class VoiceManager:
     def __init__(self):
         self._engine = None
+        self._pa = None
         self._thread = None
         self._is_speaking = False
         self._stop_event = threading.Event()
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
         self.current_text = ""
 
     def _setup_pyttsx3_engine(self):
@@ -73,7 +78,7 @@ class VoiceManager:
                     voice_chosen = True
                     break
 
-        engine.setProperty("rate", settings.get("speech_rate", 185))
+        engine.setProperty("rate", settings.get("speech_rate", 210))
         engine.setProperty("volume", 1.0)
         return engine
 
@@ -84,7 +89,7 @@ class VoiceManager:
         token.SetId(_ONECORE_PAVEL_TOKEN)
         voice.Voice = token
 
-        speech_rate = int(settings.get("speech_rate", 185))
+        speech_rate = int(settings.get("speech_rate", 210))
         sapi_rate = max(-10, min(10, round((speech_rate - 185) / 20)))
         voice.Rate = sapi_rate
         voice.Volume = 100
@@ -103,14 +108,30 @@ class VoiceManager:
         channels = int(fmt.Channels)
 
         if with_effect and pcm_bytes:
-            pcm_bytes = _apply_jarvis_effect(pcm_bytes, sample_rate)
+            pcm_bytes = _apply_jarvis_effect(pcm_bytes, sample_rate, channels=channels)
 
         return pcm_bytes, sample_rate, channels
 
+    def _get_pyaudio(self):
+        with self._lock:
+            if self._pa is None:
+                self._pa = pyaudio.PyAudio()
+            return self._pa
+
+    def _reset_pyaudio(self):
+        with self._lock:
+            pa = self._pa
+            self._pa = None
+        if pa is not None:
+            try:
+                pa.terminate()
+            except Exception:
+                pass
+
     def _play_pcm(self, pcm_bytes: bytes, sample_rate: int, channels: int, stopped):
-        pa = pyaudio.PyAudio()
         stream = None
         try:
+            pa = self._get_pyaudio()
             stream = pa.open(
                 format=pyaudio.paInt16,
                 channels=channels,
@@ -122,6 +143,9 @@ class VoiceManager:
                 if stopped.is_set():
                     break
                 stream.write(pcm_bytes[offset : offset + chunk_bytes])
+        except Exception:
+            self._reset_pyaudio()
+            raise
         finally:
             if stream is not None:
                 try:
@@ -129,7 +153,6 @@ class VoiceManager:
                     stream.close()
                 except Exception:
                     pass
-            pa.terminate()
 
     def speak(self, text: str, block: bool = True):
         text = str(text or "").strip()
@@ -143,17 +166,17 @@ class VoiceManager:
             return
 
         self.stop()
-        stopped = self._stop_event = threading.Event()
-
-        self.current_text = text
-        self._is_speaking = True
-
-        worker = self._thread = threading.Thread(
-            target=self._run_speech,
-            args=(text, settings, stopped),
-            daemon=True,
-        )
-        worker.start()
+        with self._lock:
+            self._stop_event.set()
+            stopped = self._stop_event = threading.Event()
+            self.current_text = text
+            self._is_speaking = True
+            worker = self._thread = threading.Thread(
+                target=self._run_speech,
+                args=(text, settings, stopped),
+                daemon=True,
+            )
+            worker.start()
 
         if block:
             stopped.wait()
@@ -180,6 +203,18 @@ class VoiceManager:
                 if stopped.is_set():
                     return
                 engine = self._engine = self._setup_pyttsx3_engine()
+
+            def _on_word(name, location, length):
+                if stopped.is_set():
+                    try:
+                        engine.stop()
+                    except Exception:
+                        pass
+
+            try:
+                engine.connect("started-word", _on_word)
+            except Exception:
+                pass
             if not stopped.is_set():
                 engine.say(text)
                 engine.runAndWait()
@@ -196,17 +231,13 @@ class VoiceManager:
 
     def stop(self):
         """Мгновенно прерывает воспроизведение речи."""
-        self._stop_event.set()
         with self._lock:
-            if self._engine:
-                try:
-                    self._engine.stop()
-                except Exception:
-                    pass
+            self._stop_event.set()
+            thread = self._thread
             self._is_speaking = False
 
-        if self._thread and self._thread.is_alive() and self._thread != threading.current_thread():
-            self._thread.join(timeout=0.3)
+        if thread and thread.is_alive() and thread != threading.current_thread():
+            thread.join(timeout=0.3)
 
     @property
     def is_speaking(self) -> bool:
@@ -244,7 +275,7 @@ def beep():
 
 def activation_sound():
     settings = load_settings()
-    if settings.get("startup_sound", False):
+    if settings.get("startup_sound", True):
         _beep(1200, 80)
         _beep(1500, 100)
 
