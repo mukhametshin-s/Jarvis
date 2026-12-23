@@ -3,6 +3,7 @@ import os
 import re
 import shutil
 import subprocess
+import time
 from pathlib import Path
 
 
@@ -46,19 +47,20 @@ def find_app_shortcuts(app_name):
 
     for directory in get_start_menu_dirs():
         try:
-            for shortcut in directory.rglob("*.lnk"):
-                name = normalize_name(shortcut.stem)
+            for pattern in ("*.lnk", "*.url"):
+                for shortcut in directory.rglob(pattern):
+                    name = normalize_name(shortcut.stem)
 
-                if name == query:
-                    score = 100
-                elif name.startswith(query):
-                    score = 80
-                elif len(query) >= 3 and query in name:
-                    score = 60
-                else:
-                    continue
+                    if name == query:
+                        score = 100
+                    elif name.startswith(query):
+                        score = 80
+                    elif len(query) >= 3 and query in name:
+                        score = 60
+                    else:
+                        continue
 
-                matches.append((score, shortcut))
+                    matches.append((score, shortcut))
 
         except OSError:
             continue
@@ -89,6 +91,7 @@ SYSTEM_COMMAND_ALIASES = {
 # Известные приложения, запускаемые через shell: (Microsoft Store и т.п.).
 SHELL_ALIASES = {
     "telegram": "shell:AppsFolder\\TelegramMessengerLLP.TelegramDesktop_t4vj0pshhgkwm!Telegram.TelegramDesktop.Store",
+    "телеграм": "shell:AppsFolder\\TelegramMessengerLLP.TelegramDesktop_t4vj0pshhgkwm!Telegram.TelegramDesktop.Store",
 }
 
 _PATH_CHARS = ("\\", "/", ":")
@@ -146,7 +149,19 @@ def launch_from_start_menu(app_name):
 
         if executable:
             try:
-                subprocess.Popen([executable])
+                proc = subprocess.Popen([executable])
+                poll = getattr(proc, "poll", None)
+                if callable(poll):
+                    code = poll()
+                    if isinstance(code, int) and not isinstance(code, bool) and code != 0:
+                        print(f"Ошибка запуска приложения {executable}: код выхода {code}")
+                        return "error", None, []
+                    if type(proc).__module__ == "subprocess":
+                        time.sleep(0.2)
+                        code = poll()
+                        if isinstance(code, int) and not isinstance(code, bool) and code != 0:
+                            print(f"Ошибка запуска приложения {executable}: код выхода {code}")
+                            return "error", None, []
                 return "launched", Path(executable).stem, []
 
             except OSError as error:

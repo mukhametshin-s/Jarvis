@@ -15,8 +15,12 @@ from assistant.speech import is_speaking, stop_speaking
 recognizer = sr.Recognizer()
 recognizer.operation_timeout = 10
 recognizer.dynamic_energy_threshold = True
-recognizer.pause_threshold = 0.8
+recognizer.pause_threshold = 1.1
 recognizer.phrase_threshold = 0.3
+
+# Пороги для защиты от «оглушения» динамической подстройкой шума на Windows.
+MIN_ENERGY_THRESHOLD = 50
+MAX_ENERGY_THRESHOLD = 4000
 
 # Событие немедленного прерывания прослушивания (например, при вводе текста или нажатии кнопок)
 listen_abort_event = threading.Event()
@@ -24,6 +28,7 @@ listen_abort_event = threading.Event()
 # в событии и без причины оборвало следующее прослушивание.
 _state_lock = threading.Lock()
 _listening = False
+_last_listen_status = "empty"
 
 # Микрофон создаётся не на каждый вызов listen(): sr.Microphone заново опрашивает PyAudio.
 _microphone_lock = threading.Lock()
@@ -32,6 +37,18 @@ _last_noise_adjust = 0.0
 
 
 _last_audio_error = None
+
+
+def _set_listen_status(status: str):
+    global _last_listen_status
+    with _state_lock:
+        _last_listen_status = status
+
+
+def last_listen_status() -> str:
+    """Причина завершения последнего listen(): ok, timeout, unrecognized, error, aborted, empty."""
+    with _state_lock:
+        return _last_listen_status
 
 
 def report_audio_error(message):
@@ -110,6 +127,7 @@ def listen(timeout=None, phrase_time_limit=None):
     global _listening
     with _state_lock:
         _listening = True
+        _last_listen_status = "empty"
         listen_abort_event.clear()
     try:
         return _listen(timeout, phrase_time_limit)
@@ -124,11 +142,13 @@ def _listen(timeout=None, phrase_time_limit=None):
     while is_speaking():
         if check_keyboard_interrupt() or listen_abort_event.is_set():
             listen_abort_event.clear()
+            _set_listen_status("aborted")
             return ""
         time.sleep(0.05)
 
     if listen_abort_event.is_set():
         listen_abort_event.clear()
+        _set_listen_status("aborted")
         return ""
     settings = load_settings()
 
@@ -141,10 +161,10 @@ def _listen(timeout=None, phrase_time_limit=None):
             microphone_index = None
 
     if timeout is None:
-        timeout = settings.get("listen_timeout", 15)
+        timeout = settings.get("listen_timeout", 30)
 
     if phrase_time_limit is None:
-        phrase_time_limit = settings.get("phrase_time_limit", 12)
+        phrase_time_limit = settings.get("phrase_time_limit", 15)
 
     language = settings.get("language", "ru-RU")
 
@@ -152,6 +172,7 @@ def _listen(timeout=None, phrase_time_limit=None):
         microphone = get_microphone(microphone_index)
     except Exception as error:
         report_audio_error(f"Микрофон недоступен: {error}")
+        _set_listen_status("error")
         listen_abort_event.wait(1)
         return ""
 
@@ -178,6 +199,7 @@ def _listen(timeout=None, phrase_time_limit=None):
             while True:
                 if listen_abort_event.is_set():
                     listen_abort_event.clear()
+                    _set_listen_status("aborted")
                     return ""
 
                 check_keyboard_interrupt()
@@ -192,6 +214,7 @@ def _listen(timeout=None, phrase_time_limit=None):
 
                 elapsed_time += seconds_per_buffer
                 if timeout is not None and elapsed_time > timeout:
+                    _set_listen_status("timeout")
                     return ""
 
                 energy = audioop.rms(buffer, source.SAMPLE_WIDTH)
@@ -200,14 +223,19 @@ def _listen(timeout=None, phrase_time_limit=None):
                     speaking_detected = True
                     break
 
-                # Динамическая подстройка порога шума (только в тишине)
+                # Динамическая подстройка порога шума (только в тишине), с защитой от ухода в бесконечность.
                 if recognizer.dynamic_energy_threshold:
                     damping = recognizer.dynamic_energy_adjustment_damping ** seconds_per_buffer
                     target_energy = energy * recognizer.dynamic_energy_ratio
-                    recognizer.energy_threshold = recognizer.energy_threshold * damping + target_energy * (1 - damping)
+                    updated = recognizer.energy_threshold * damping + target_energy * (1 - damping)
+                    recognizer.energy_threshold = max(MIN_ENERGY_THRESHOLD, min(MAX_ENERGY_THRESHOLD, updated))
 
-            if not speaking_detected or listen_abort_event.is_set():
+            if listen_abort_event.is_set():
                 listen_abort_event.clear()
+                _set_listen_status("aborted")
+                return ""
+            if not speaking_detected:
+                _set_listen_status("timeout")
                 return ""
 
             # 2. Записываем речь пользователя до паузы
@@ -218,6 +246,7 @@ def _listen(timeout=None, phrase_time_limit=None):
             while True:
                 if listen_abort_event.is_set():
                     listen_abort_event.clear()
+                    _set_listen_status("aborted")
                     return ""
 
                 check_keyboard_interrupt()
@@ -244,16 +273,19 @@ def _listen(timeout=None, phrase_time_limit=None):
 
             if listen_abort_event.is_set():
                 listen_abort_event.clear()
+                _set_listen_status("aborted")
                 return ""
 
             raw_audio_data = b"".join(phrase_frames)
             audio = sr.AudioData(raw_audio_data, source.SAMPLE_RATE, source.SAMPLE_WIDTH)
 
     except sr.WaitTimeoutError:
+        _set_listen_status("timeout")
         return ""
     except Exception as e:
         reset_microphone()
         report_audio_error(f"⚠️ Ошибка захвата звука: {e}")
+        _set_listen_status("error")
         listen_abort_event.wait(1)
         return ""
 
@@ -262,14 +294,19 @@ def _listen(timeout=None, phrase_time_limit=None):
         text = recognizer.recognize_google(audio, language=language)
         if listen_abort_event.is_set():
             listen_abort_event.clear()
+            _set_listen_status("aborted")
             return ""
         text = text.strip()
         if text:
             print(f"🗣️ Ты сказал: {text}")
+            _set_listen_status("ok")
             return text.lower()
+        _set_listen_status("unrecognized")
         return ""
     except sr.UnknownValueError:
+        _set_listen_status("unrecognized")
         return ""
     except (sr.RequestError, OSError, ValueError) as error:
         print("❌ Ошибка сервиса распознавания Google:", error)
+        _set_listen_status("error")
         return ""

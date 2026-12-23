@@ -5,6 +5,12 @@ from google import genai
 from google.genai import types
 
 from config import load_settings
+from assistant.ai_brain import (
+    FAKE_ACTION_FALLBACK,
+    looks_like_fake_action_claim,
+    response_has_honest_refusal,
+    tool_result_failed,
+)
 from assistant.memory import memory_manager
 from assistant.tools import ALL_TOOLS
 
@@ -23,9 +29,30 @@ SYSTEM_INSTRUCTION = """Ты — Пятница (Friday), персональны
 КРИТИЧЕСКИЕ ПРАВИЛА:
 1. Твои ответы будут произнесены вслух голосовым движком (TTS). Поэтому отвечай максимально кратко, живо и естественно (1-2 предложения).
 2. НЕ используй списки, markdown-символы (*, #, `, _, []), смайлики и таблицы — только чистый текст для озвучивания.
-3. Если запрос пользователя подразумевает действие на компьютере (открыть приложение, закрыть окно, найти файл, узнать погоду, поставить таймер, сделать скриншот, найти видео/музыку, убавить/прибавить звук, узнать статус ПК, заблокировать и т.д.) — ОБЯЗАТЕЛЬНО вызывай соответствующую функцию (tool).
+3. Если запрос пользователя подразумевает действие на компьютере (открыть приложение или сайт, закрыть окно, найти файл, найти в интернете, узнать погоду, поставить таймер, сделать скриншот, найти видео/музыку, убавить/прибавить звук, узнать статус ПК, заблокировать и т.д.) — ОБЯЗАТЕЛЬНО вызывай соответствующую функцию (tool).
 4. Если пользователь задает общий вопрос (о мире, науке, погоде, фактах, советах, программировании) или просто беседует — дай умный, точный и лаконичный ответ.
+5. НИКОГДА не утверждай, что выполнила действие на компьютере, если в этом же запросе НЕ вызвала инструмент и НЕ получила от него подтверждение успеха. Если инструмент вернул ошибку или недоступен — честно скажи об этом.
 """
+
+
+def _extract_tool_responses(response) -> list:
+    """Извлекает строковые результаты реально вызванных инструментов из ответа Gemini."""
+    history = getattr(response, "automatic_function_calling_history", None) or []
+    results = []
+    for item in history:
+        parts = getattr(item, "parts", None) or []
+        for part in parts:
+            fn_resp = getattr(part, "function_response", None)
+            if fn_resp is None:
+                continue
+            payload = getattr(fn_resp, "response", None)
+            if isinstance(payload, dict):
+                text = str(payload.get("result") or payload.get("error") or payload).strip()
+            else:
+                text = str(payload or "").strip()
+            if text:
+                results.append(text)
+    return results
 
 
 AUTH_ERROR_CODES = (401, 403)
@@ -145,8 +172,22 @@ class GeminiBrain:
 
         try:
             response = chat.send_message(user_text)
+            tool_outputs = _extract_tool_responses(response)
             text = _clean_tts_text(response.text or "")
-            final_text = text if text else "Команда выполнена."
+            if not text:
+                final_text = _clean_tts_text(" ".join(tool_outputs)) if tool_outputs else "Не удалось получить ответ от нейросети."
+            elif tool_outputs:
+                failed = [out for out in tool_outputs if tool_result_failed(out)]
+                if failed and not response_has_honest_refusal(text):
+                    print(f"⚠️ Gemini скрыл ошибку инструмента, возвращаю реальный результат: {failed}")
+                    final_text = _clean_tts_text(" ".join(failed))
+                else:
+                    final_text = text
+            elif looks_like_fake_action_claim(user_text, text):
+                print(f"⚠️ Перехвачен ответ Gemini без вызова инструмента на '{user_text}': {text}")
+                final_text = FAKE_ACTION_FALLBACK
+            else:
+                final_text = text
             if save_history:
                 memory_manager.add_message("user", user_text)
                 memory_manager.add_message("assistant", final_text)

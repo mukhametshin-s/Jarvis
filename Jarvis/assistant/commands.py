@@ -17,7 +17,7 @@ import webbrowser
 
 from datetime import datetime
 from pathlib import Path
-from urllib.parse import quote_plus
+from urllib.parse import quote_plus, urlparse
 
 import psutil
 from PIL import ImageGrab
@@ -427,20 +427,25 @@ KEYEVENTF_KEYUP = 0x0002
 
 
 def press_key(key):
+    """Нажимает виртуальную клавишу Windows. Возвращает True при реальном вызове."""
+    try:
+        ctypes.windll.user32.keybd_event(
+            key,
+            0,
+            0,
+            0
+        )
 
-    ctypes.windll.user32.keybd_event(
-        key,
-        0,
-        0,
-        0
-    )
-
-    ctypes.windll.user32.keybd_event(
-        key,
-        0,
-        KEYEVENTF_KEYUP,
-        0
-    )
+        ctypes.windll.user32.keybd_event(
+            key,
+            0,
+            KEYEVENTF_KEYUP,
+            0
+        )
+        return True
+    except (AttributeError, OSError) as error:
+        print("Ошибка отправки клавиши:", error)
+        return False
 
 
 # =========================================================
@@ -677,50 +682,159 @@ KNOWN_PROCESSES = {
 }
 
 
-COMMON_PATHS = {
+_YANDEX_BROWSER_PATHS = [
+    os.path.expandvars(r"%LOCALAPPDATA%\Yandex\YandexBrowser\Application\browser.exe"),
+    r"C:\Program Files\Yandex\YandexBrowser\Application\browser.exe",
+    r"C:\Program Files (x86)\Yandex\YandexBrowser\Application\browser.exe",
+]
 
+_CHROME_PATHS = [
+    r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+    r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
+    os.path.expandvars(r"%LOCALAPPDATA%\Google\Chrome\Application\chrome.exe"),
+]
+
+_EDGE_PATHS = [
+    r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+    r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
+]
+
+_FIREFOX_PATHS = [
+    r"C:\Program Files\Mozilla Firefox\firefox.exe",
+    r"C:\Program Files (x86)\Mozilla Firefox\firefox.exe",
+]
+
+_TELEGRAM_PATHS = [
+    os.path.expandvars(r"%APPDATA%\Telegram Desktop\Telegram.exe"),
+    os.path.expandvars(r"%LOCALAPPDATA%\Telegram Desktop\Telegram.exe"),
+]
+
+_VSCODE_PATHS = [
+    os.path.expandvars(r"%LOCALAPPDATA%\Programs\Microsoft VS Code\Code.exe"),
+    r"C:\Program Files\Microsoft VS Code\Code.exe",
+    r"C:\Program Files (x86)\Microsoft VS Code\Code.exe",
+]
+
+COMMON_PATHS = {
+    "yandex": _YANDEX_BROWSER_PATHS,
+    "yandex browser": _YANDEX_BROWSER_PATHS,
+    "browser": _YANDEX_BROWSER_PATHS,
+    "яндекс": _YANDEX_BROWSER_PATHS,
+    "яндекс браузер": _YANDEX_BROWSER_PATHS,
+    "браузер": _YANDEX_BROWSER_PATHS,
+    "chrome": _CHROME_PATHS,
+    "хром": _CHROME_PATHS,
+    "msedge": _EDGE_PATHS,
+    "edge": _EDGE_PATHS,
+    "firefox": _FIREFOX_PATHS,
     "steam": [
         r"C:\Program Files (x86)\Steam\steam.exe",
-        r"C:\Program Files\Steam\steam.exe"
+        r"C:\Program Files\Steam\steam.exe",
     ],
-
-    "телеграм": [
-        os.path.expandvars(
-            r"%APPDATA%\Telegram Desktop\Telegram.exe"
-        )
-    ],
-
+    "telegram": _TELEGRAM_PATHS,
+    "телеграм": _TELEGRAM_PATHS,
     "discord": [
-        os.path.expandvars(
-            r"%LOCALAPPDATA%\Discord\Update.exe"
-        )
+        os.path.expandvars(r"%LOCALAPPDATA%\Discord\Update.exe"),
     ],
-
-    "vs code": [
-        os.path.expandvars(
-            r"%LOCALAPPDATA%\Programs\Microsoft VS Code\Code.exe"
-        ),
-        r"C:\Program Files\Microsoft VS Code\Code.exe"
-    ],
-
-    "вс код": [
-        os.path.expandvars(
-            r"%LOCALAPPDATA%\Programs\Microsoft VS Code\Code.exe"
-        ),
-        r"C:\Program Files\Microsoft VS Code\Code.exe"
-    ],
-
-    "visual studio code": [
-        os.path.expandvars(
-            r"%LOCALAPPDATA%\Programs\Microsoft VS Code\Code.exe"
-        ),
-        r"C:\Program Files\Microsoft VS Code\Code.exe"
-    ],
-
-    "калькулятор": [
-        "calc.exe"
-    ]
+    "vs code": _VSCODE_PATHS,
+    "вс код": _VSCODE_PATHS,
+    "visual studio code": _VSCODE_PATHS,
+    "code": _VSCODE_PATHS,
+    "калькулятор": ["calc.exe"],
+    "calc": ["calc.exe"],
+    "блокнот": ["notepad.exe"],
+    "notepad": ["notepad.exe"],
+    "проводник": ["explorer.exe"],
+    "explorer": ["explorer.exe"],
 }
+
+_APP_PATHS_REGISTRY_NAMES = {
+    "yandex": ["browser.exe"],
+    "yandex browser": ["browser.exe"],
+    "browser": ["browser.exe"],
+    "chrome": ["chrome.exe"],
+    "msedge": ["msedge.exe"],
+    "firefox": ["firefox.exe"],
+    "telegram": ["Telegram.exe"],
+    "steam": ["steam.exe"],
+    "code": ["Code.exe"],
+    "vs code": ["Code.exe"],
+    "notepad": ["notepad.exe"],
+    "calc": ["calc.exe"],
+    "explorer": ["explorer.exe"],
+}
+
+_SYSTEM_EXES = {"calc.exe", "notepad.exe", "explorer.exe"}
+
+
+def _find_in_app_paths(exe_name):
+    """Ищет приложение в реестре Windows App Paths (HKCU/HKLM)."""
+    if os.name != "nt" or not exe_name:
+        return None
+    try:
+        import winreg
+    except ImportError:
+        return None
+    subkey = rf"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\{exe_name}"
+    for hive in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
+        try:
+            with winreg.OpenKey(hive, subkey) as key:
+                value, _ = winreg.QueryValueEx(key, None)
+                candidate = os.path.expandvars(str(value or "").strip().strip('"'))
+                if candidate and os.path.exists(candidate):
+                    return candidate
+        except OSError:
+            continue
+    return None
+
+
+def _protocol_registered(scheme):
+    """Проверяет, зарегистрирован ли URI-протокол (например, steam://) в Windows."""
+    if os.name != "nt" or not scheme:
+        return False
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_CLASSES_ROOT, scheme):
+            return True
+    except (ImportError, OSError):
+        return False
+
+
+def _spawn_and_verify(cmd, cwd=None, wait_sec=0.25):
+    """Запускает процесс и проверяет, что он не завершился сразу с ошибкой."""
+    kwargs = {
+        "stdin": subprocess.DEVNULL,
+        "stdout": subprocess.DEVNULL,
+        "stderr": subprocess.DEVNULL,
+        "close_fds": os.name != "nt",
+    }
+    if cwd and os.path.isdir(cwd):
+        kwargs["cwd"] = cwd
+    try:
+        proc = subprocess.Popen(cmd, **kwargs)
+    except OSError as error:
+        print(f"Ошибка запуска процесса {cmd}: {error}")
+        return False
+
+    poll = getattr(proc, "poll", None)
+    if callable(poll):
+        try:
+            code = poll()
+        except Exception:
+            code = None
+        if isinstance(code, int) and not isinstance(code, bool):
+            if code != 0:
+                print(f"Процесс {cmd} завершился с кодом {code}")
+                return False
+        else:
+            # Реальный процесс ещё может упасть сразу после старта — короткая пауза и повторная проверка.
+            if type(proc).__module__ == "subprocess":
+                time.sleep(wait_sec)
+                code = poll()
+                if isinstance(code, int) and not isinstance(code, bool) and code != 0:
+                    print(f"Процесс {cmd} завершился с кодом {code}")
+                    return False
+    return True
 
 
 def normalize_text(text):
@@ -753,13 +867,21 @@ def find_app(app_name):
 
         for path in paths:
 
-            if path == "calc.exe":
+            if path in _SYSTEM_EXES:
 
                 return path
 
             if os.path.exists(path):
 
                 return path
+
+        for reg_name in _APP_PATHS_REGISTRY_NAMES.get(alias, []):
+
+            reg_path = _find_in_app_paths(reg_name)
+
+            if reg_path:
+
+                return reg_path
 
         executable = shutil_which(
             alias
@@ -791,7 +913,7 @@ def launch_app(app_name):
         app_name
     )
 
-    # Dota 2 запускаем через Steam App ID 570.
+    # Dota 2 запускаем через Steam App ID 570 (только если Steam реально установлен).
     if normalized in [
         "дота",
         "дота 2",
@@ -799,29 +921,20 @@ def launch_app(app_name):
         "dota2"
     ]:
 
-        try:
-
-            subprocess.Popen(
-                [
-                    "cmd",
-                    "/c",
-                    "start",
-                    "",
-                    "steam://rungameid/570"
-                ],
-                shell=False
+        steam_exe = find_app("steam")
+        if hasattr(os, "startfile") and (_protocol_registered("steam") or steam_exe):
+            try:
+                os.startfile("steam://rungameid/570")
+                return True
+            except OSError as error:
+                print("Ошибка запуска Dota 2 через startfile:", error)
+        if steam_exe:
+            return _spawn_and_verify(
+                [steam_exe, "steam://rungameid/570"],
+                cwd=str(Path(steam_exe).parent),
             )
-
-            return True
-
-        except Exception as error:
-
-            print(
-                "Ошибка запуска Dota 2:",
-                error
-            )
-
-            return False
+        print("Не удалось запустить Dota 2: Steam не найден.")
+        return False
 
     app_path = find_app(
         app_name
@@ -833,32 +946,29 @@ def launch_app(app_name):
 
     try:
 
-        if app_path == "calc.exe":
+        if app_path in _SYSTEM_EXES:
 
-            subprocess.Popen(
-                ["calc.exe"]
-            )
+            return _spawn_and_verify([app_path])
 
         elif (
             app_path.lower().endswith("update.exe")
             and "discord" in app_path.lower()
         ):
 
-            subprocess.Popen(
-                [
-                    app_path,
-                    "--processStart",
-                    "Discord.exe"
-                ]
+            return _spawn_and_verify(
+                [app_path, "--processStart", "Discord.exe"],
+                cwd=str(Path(app_path).parent),
             )
 
         else:
 
-            subprocess.Popen(
-                [app_path]
-            )
-
-        return True
+            cwd = str(Path(app_path).parent) if os.path.isabs(app_path) else None
+            if _spawn_and_verify([app_path], cwd=cwd):
+                return True
+            if hasattr(os, "startfile") and os.path.exists(app_path):
+                os.startfile(app_path)
+                return True
+            return False
 
     except Exception as error:
 
@@ -1086,6 +1196,91 @@ def get_open_apps():
 # МУЗЫКА
 # =========================================================
 
+KNOWN_SITES = {
+    "youtube": "https://www.youtube.com/",
+    "ютуб": "https://www.youtube.com/",
+    "ютюб": "https://www.youtube.com/",
+    "google": "https://www.google.com/",
+    "гугл": "https://www.google.com/",
+    "яндекс": "https://ya.ru/",
+    "yandex": "https://ya.ru/",
+    "вк": "https://vk.com/",
+    "vk": "https://vk.com/",
+    "вконтакте": "https://vk.com/",
+    "википедия": "https://ru.wikipedia.org/",
+    "википедию": "https://ru.wikipedia.org/",
+    "вики": "https://ru.wikipedia.org/",
+    "wikipedia": "https://ru.wikipedia.org/",
+    "гитхаб": "https://github.com/",
+    "github": "https://github.com/",
+    "почта": "https://mail.yandex.ru/",
+    "яндекс почта": "https://mail.yandex.ru/",
+    "яндекс почту": "https://mail.yandex.ru/",
+    "mail": "https://mail.ru/",
+    "мейл": "https://mail.ru/",
+    "озон": "https://www.ozon.ru/",
+    "ozon": "https://www.ozon.ru/",
+    "вайлдберриз": "https://www.wildberries.ru/",
+    "вб": "https://www.wildberries.ru/",
+    "wildberries": "https://www.wildberries.ru/",
+    "авито": "https://www.avito.ru/",
+    "avito": "https://www.avito.ru/",
+    "телеграм веб": "https://web.telegram.org/",
+    "яндекс музыка": "https://music.yandex.ru/",
+    "яндекс музыку": "https://music.yandex.ru/",
+}
+
+_DOMAIN_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+(?:/[^\s]*)?$", re.IGNORECASE)
+
+
+def resolve_website_url(name_or_url):
+    """Преобразует название популярного сайта или домен/URL в безопасный https-URL."""
+    raw = str(name_or_url or "").strip()
+    if not raw:
+        return None
+    normalized = normalize_text(raw)
+    if normalized in KNOWN_SITES:
+        return KNOWN_SITES[normalized]
+    candidate = raw
+    if "://" not in candidate:
+        if not _DOMAIN_RE.match(candidate):
+            return None
+        candidate = "https://" + candidate
+    parsed = urlparse(candidate)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        return None
+    return candidate
+
+
+def open_url(url):
+    """Открывает http/https URL в браузере и возвращает True только при реальном успехе."""
+    parsed = urlparse(str(url or "").strip())
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        return False
+    target = str(url).strip()
+
+    try:
+        if webbrowser.open(target):
+            return True
+    except (OSError, webbrowser.Error) as error:
+        print("Ошибка webbrowser.open:", error)
+
+    if hasattr(os, "startfile"):
+        try:
+            os.startfile(target)
+            return True
+        except OSError as error:
+            print("Ошибка os.startfile для URL:", error)
+
+    for browser_alias in ("яндекс браузер", "хром", "edge", "firefox"):
+        browser_exe = find_app(browser_alias)
+        if browser_exe and os.path.isabs(browser_exe):
+            if _spawn_and_verify([browser_exe, target], cwd=str(Path(browser_exe).parent)):
+                return True
+
+    return False
+
+
 YANDEX_MUSIC_URL = (
     "https://music.yandex.ru/"
 )
@@ -1093,49 +1288,49 @@ YANDEX_MUSIC_URL = (
 
 def open_yandex_music():
 
-    webbrowser.open(
+    return open_url(
         YANDEX_MUSIC_URL
     )
 
 
 def music_play_pause():
 
-    press_key(
+    return press_key(
         VK_MEDIA_PLAY_PAUSE
     )
 
 
 def music_next():
 
-    press_key(
+    return press_key(
         VK_MEDIA_NEXT_TRACK
     )
 
 
 def music_previous():
 
-    press_key(
+    return press_key(
         VK_MEDIA_PREV_TRACK
     )
 
 
 def volume_up():
 
-    press_key(
+    return press_key(
         VK_VOLUME_UP
     )
 
 
 def volume_down():
 
-    press_key(
+    return press_key(
         VK_VOLUME_DOWN
     )
 
 
 def volume_mute():
 
-    press_key(
+    return press_key(
         VK_VOLUME_MUTE
     )
 
@@ -1982,8 +2177,7 @@ def close_app(app_name):
 def lock_windows():
 
     try:
-        ctypes.windll.user32.LockWorkStation()
-        return True
+        return bool(ctypes.windll.user32.LockWorkStation())
     except (AttributeError, OSError) as error:
         print("Ошибка блокировки Windows:", error)
         return False
@@ -2036,14 +2230,28 @@ def google_search(query):
         )
     )
 
-    webbrowser.open(
+    return open_url(
+        url
+    )
+
+
+def youtube_search(query):
+
+    url = (
+        "https://www.youtube.com/results?search_query="
+        + quote_plus(
+            query
+        )
+    )
+
+    return open_url(
         url
     )
 
 
 def open_youtube():
 
-    webbrowser.open(
+    return open_url(
         "https://www.youtube.com/"
     )
 
@@ -2186,11 +2394,9 @@ def handle_command(text):
         or "открой мой плейлист" in text
     ):
 
-        open_yandex_music()
-
-        return (
-            "Открываю Яндекс Музыку."
-        )
+        if open_yandex_music():
+            return "Открываю Яндекс Музыку."
+        return "Не удалось открыть Яндекс Музыку в браузере."
 
     if text in [
         "поставь музыку",
@@ -2200,11 +2406,9 @@ def handle_command(text):
 
         # Play/Pause сразу после открытия вкладки не нажимаем: страница ещё
         # не загрузилась, и клавиша достанется другому плееру.
-        open_yandex_music()
-
-        return (
-            "Открываю Яндекс Музыку."
-        )
+        if open_yandex_music():
+            return "Открываю Яндекс Музыку."
+        return "Не удалось открыть Яндекс Музыку в браузере."
 
     if text in [
         "пауза",
@@ -2213,9 +2417,9 @@ def handle_command(text):
         "поставь музыку на паузу"
     ]:
 
-        music_play_pause()
-
-        return "Пауза."
+        if music_play_pause():
+            return "Пауза."
+        return "Не удалось отправить команду паузы."
 
     if text in [
         "продолжи",
@@ -2224,9 +2428,9 @@ def handle_command(text):
         "включи обратно"
     ]:
 
-        music_play_pause()
-
-        return "Продолжаю воспроизведение."
+        if music_play_pause():
+            return "Продолжаю воспроизведение."
+        return "Не удалось отправить команду воспроизведения."
 
     if (
         "следующий трек" in text
@@ -2234,9 +2438,9 @@ def handle_command(text):
         or "следующее аудио" in text
     ):
 
-        music_next()
-
-        return "Переключаю на следующий трек."
+        if music_next():
+            return "Переключаю на следующий трек."
+        return "Не удалось переключить трек."
 
     if (
         "предыдущий трек" in text
@@ -2244,9 +2448,9 @@ def handle_command(text):
         or "предыдущее аудио" in text
     ):
 
-        music_previous()
-
-        return "Переключаю на предыдущий трек."
+        if music_previous():
+            return "Переключаю на предыдущий трек."
+        return "Не удалось переключить трек."
 
     if text in [
         "громче",
@@ -2255,9 +2459,9 @@ def handle_command(text):
         "увеличь громкость"
     ]:
 
-        volume_up()
-
-        return "Делаю громче."
+        if volume_up():
+            return "Делаю громче."
+        return "Не удалось изменить громкость."
 
     if text in [
         "тише",
@@ -2266,9 +2470,9 @@ def handle_command(text):
         "уменьши громкость"
     ]:
 
-        volume_down()
-
-        return "Делаю тише."
+        if volume_down():
+            return "Делаю тише."
+        return "Не удалось изменить громкость."
 
     if text in [
         "выключи звук",
@@ -2277,9 +2481,9 @@ def handle_command(text):
         "выключи громкость"
     ]:
 
-        volume_mute()
-
-        return "Выключаю звук."
+        if volume_mute():
+            return "Выключаю звук."
+        return "Не удалось изменить громкость."
 
     # =====================================================
     # КАЛЬКУЛЯТОР
@@ -2482,13 +2686,17 @@ def handle_command(text):
                 "Открываю Яндекс Браузер."
             )
 
-        webbrowser.open(
+        if open_url(
             "https://www.google.com/"
-        )
+        ):
+
+            return (
+                "Не нашёл Яндекс Браузер. "
+                "Открыл браузер по умолчанию."
+            )
 
         return (
-            "Не нашёл Яндекс Браузер. "
-            "Открыл браузер по умолчанию."
+            "Не удалось открыть браузер."
         )
 
     # =====================================================
@@ -2708,8 +2916,53 @@ def handle_command(text):
         )
 
     # =====================================================
-    # GOOGLE
+    # GOOGLE / ПОИСК В ИНТЕРНЕТЕ / САЙТЫ / YOUTUBE
     # =====================================================
+
+    for yt_prefix in (
+        "найди на ютубе ",
+        "найди в ютубе ",
+        "поищи на ютубе ",
+        "поищи в ютубе ",
+        "найди на youtube ",
+        "поищи на youtube ",
+        "включи на ютубе ",
+    ):
+        if clean_cmd.startswith(yt_prefix):
+            query = clean_cmd[len(yt_prefix):].strip()
+            if query:
+                if youtube_search(query):
+                    return f"Ищу {query} на YouTube."
+                return "Не удалось открыть YouTube в браузере."
+
+    if clean_cmd.startswith("открой сайт "):
+        site = clean_cmd[len("открой сайт "):].strip()
+        target_url = resolve_website_url(site)
+        if target_url:
+            if open_url(target_url):
+                return f"Открываю сайт {site}."
+            return f"Не удалось открыть сайт {site}."
+        if site:
+            if google_search(site):
+                return f"Ищу сайт {site}."
+            return f"Не удалось открыть браузер для поиска {site}."
+
+    for web_prefix in (
+        "найди в интернете ",
+        "поищи в интернете ",
+        "найди в гугле ",
+        "поищи в гугле ",
+        "найди в google ",
+        "поищи в google ",
+        "загугли ",
+        "погугли ",
+    ):
+        if clean_cmd.startswith(web_prefix):
+            query = clean_cmd[len(web_prefix):].strip()
+            if query:
+                if google_search(query):
+                    return f"Ищу {query}."
+                return "Не удалось открыть браузер для поиска."
 
     if (
         text.startswith(
@@ -2727,13 +2980,15 @@ def handle_command(text):
 
         if query:
 
-            google_search(
+            if google_search(
                 query
-            )
+            ):
 
-            return (
-                f"Ищу {query}."
-            )
+                return (
+                    f"Ищу {query}."
+                )
+
+            return "Не удалось открыть браузер для поиска."
 
     if text.startswith(
         "поищи "
@@ -2745,13 +3000,15 @@ def handle_command(text):
 
         if query:
 
-            google_search(
+            if google_search(
                 query
-            )
+            ):
 
-            return (
-                f"Ищу {query}."
-            )
+                return (
+                    f"Ищу {query}."
+                )
+
+            return "Не удалось открыть браузер для поиска."
 
     # =====================================================
     # YOUTUBE
@@ -2764,17 +3021,12 @@ def handle_command(text):
         "запусти ютуб",
     ]:
 
-        open_youtube()
-
-        return "Открываю YouTube."
-
-    # =====================================================
-    # НЕИЗВЕСТНО
-    # =====================================================
-
+        if open_youtube():
+            return "Открываю YouTube."
+        return "Не удалось открыть YouTube в браузере."
 
     # =====================================================
-    # УНИВЕРСАЛЬНЫЙ ЗАПУСК ПРИЛОЖЕНИЙ
+    # УНИВЕРСАЛЬНЫЙ ЗАПУСК ПРИЛОЖЕНИЙ И ИЗВЕСТНЫХ САЙТОВ
     # =====================================================
 
 
@@ -2785,8 +3037,8 @@ def handle_command(text):
     ]
 
     for prefix in launch_prefixes:
-        if text.startswith(prefix):
-            app_name = text[len(prefix):].strip()
+        if clean_cmd.startswith(prefix):
+            app_name = clean_cmd[len(prefix):].strip()
 
             for ending in [
                 " \u043f\u043e\u0436\u0430\u043b\u0443\u0439\u0441\u0442\u0430",
@@ -2798,6 +3050,15 @@ def handle_command(text):
 
             if not app_name:
                 return "\u041d\u0435 \u043f\u043e\u043d\u044f\u043b, \u043a\u0430\u043a\u043e\u0435 \u043f\u0440\u0438\u043b\u043e\u0436\u0435\u043d\u0438\u0435 \u043e\u0442\u043a\u0440\u044b\u0442\u044c."
+
+            if launch_app(app_name):
+                return f"Открываю {app_name}."
+
+            site_url = resolve_website_url(app_name)
+            if site_url and app_name in KNOWN_SITES:
+                if open_url(site_url):
+                    return f"Открываю {app_name}."
+                return f"Не удалось открыть сайт {app_name}."
 
             status, result, alternatives = launch_from_start_menu(app_name)
 

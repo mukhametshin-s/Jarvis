@@ -2,7 +2,7 @@ import re
 import time
 import traceback
 
-from assistant.listener import listen
+from assistant.listener import listen, last_listen_status
 from config import wake_word, wake_command, load_settings, is_yes
 from assistant.speech import (
     speak,
@@ -48,7 +48,7 @@ INTERRUPT_WORDS = [
     "погоди"
 ]
 
-DEFAULT_ACTIVE_TIMEOUT = 15
+DEFAULT_ACTIVE_TIMEOUT = 30
 
 
 def get_active_timeout():
@@ -93,15 +93,26 @@ def main():
                     speak("Слушаю.", block=False)
                     command = None
 
-                # Цикл активного непрерывного диалога
+                # Цикл активного непрерывного диалога (шум и ошибки STT не усыпляют ассистента до дедлайна)
+                timeout_budget = get_active_timeout()
+                deadline = time.monotonic() + timeout_budget
+                fresh_wait = True
                 while True:
                     try:
                         if not command:
-                            timeout = get_active_timeout()
-                            print(f"🟢 Диалог активен (жду реплику {timeout} сек)...")
-                            command = listen(timeout=timeout)
+                            remaining = timeout_budget if fresh_wait else max(1.0, deadline - time.monotonic())
+                            fresh_wait = False
+                            print(f"🟢 Диалог активен (жду реплику {round(remaining)} сек)...")
+                            command = listen(timeout=remaining)
 
                         if not command:
+                            status = last_listen_status()
+                            if status == "aborted":
+                                break
+                            if status in ("unrecognized", "error") and time.monotonic() < deadline:
+                                if status == "error":
+                                    time.sleep(0.1)
+                                continue
                             # Если пользователь молчит дольше таймаута — уходим в режим сна
                             stop_speaking()
                             beep()
@@ -131,6 +142,9 @@ def main():
                             stop_speaking()
                             print("⏹️ Речь прервана по просьбе пользователя.")
                             command = None
+                            timeout_budget = get_active_timeout()
+                            deadline = time.monotonic() + timeout_budget
+                            fresh_wait = True
                             continue
 
                         stripped = wake_command(command)
@@ -139,6 +153,9 @@ def main():
 
                         if not command:
                             speak("Да, я слушаю.", block=False)
+                            timeout_budget = get_active_timeout()
+                            deadline = time.monotonic() + timeout_budget
+                            fresh_wait = True
                             continue
 
                         print("📋 Обработка запроса:", command)
@@ -152,6 +169,9 @@ def main():
                                 help_response = get_help_for_topic(topic)
                                 speak(help_response, block=False)
                             command = None
+                            timeout_budget = get_active_timeout()
+                            deadline = time.monotonic() + timeout_budget
+                            fresh_wait = True
                             continue
 
                         if command_response == "__CONFIRM_SHUTDOWN__":
@@ -167,6 +187,9 @@ def main():
                             else:
                                 speak("Отмена.", block=False)
                             command = None
+                            timeout_budget = get_active_timeout()
+                            deadline = time.monotonic() + timeout_budget
+                            fresh_wait = True
                             continue
 
                         if command_response == "__CONFIRM_RESTART__":
@@ -182,17 +205,26 @@ def main():
                             else:
                                 speak("Отмена.", block=False)
                             command = None
+                            timeout_budget = get_active_timeout()
+                            deadline = time.monotonic() + timeout_budget
+                            fresh_wait = True
                             continue
 
                         if command_response:
                             beep()
                             speak(command_response, block=False)
                             command = None
+                            timeout_budget = get_active_timeout()
+                            deadline = time.monotonic() + timeout_budget
+                            fresh_wait = True
                             continue
 
                         error_sound()
                         speak("Я пока не умею это делать.", block=False)
                         command = None
+                        timeout_budget = get_active_timeout()
+                        deadline = time.monotonic() + timeout_budget
+                        fresh_wait = True
                     except (KeyboardInterrupt, SystemExit):
                         raise
                     except Exception:

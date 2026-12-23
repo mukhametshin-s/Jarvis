@@ -22,7 +22,7 @@ from pathlib import Path
 
 import webview
 
-from assistant.listener import listen
+from assistant.listener import listen, last_listen_status
 from app_version import __version__
 from config import wake_word, wake_command, load_settings, is_yes, sanitize_settings_update, LOG_FILE
 from assistant.speech import (
@@ -68,7 +68,7 @@ _SECRET_KEYS = ("gemini_api_key", "openrouter_api_key")
 EXIT_WORDS = ["выключись", "заверши работу", "выход из программы", "закройся"]
 SLEEP_WORDS = ["отбой", "пока", "до свидания", "хватит", "спасибо пока", "спи", "усни"]
 INTERRUPT_WORDS = ["стоп", "стой", "замолчи", "молчи", "тихо", "погоди"]
-DEFAULT_ACTIVE_TIMEOUT = 15
+DEFAULT_ACTIVE_TIMEOUT = 30
 
 
 def _normalize_phrase(text: str) -> str:
@@ -393,19 +393,36 @@ def _voice_session():
         if not first_command:
             speak("Слушаю.", block=True)
 
-        # Режим непрерывного активного диалога
+        # Режим непрерывного активного диалога (с дедлайном: шум и нераспознанная речь не усыпляют ассистента)
+        timeout_budget = get_active_timeout()
+        deadline = time.monotonic() + timeout_budget
+        fresh_wait = True
         while is_running:
             if command_lock.locked():
                 break
 
             update_ui_state("listening", "Ожидаю голосовую команду...")
-            command = first_command or listen(timeout=get_active_timeout())
-            first_command = None
+            if first_command:
+                command = first_command
+                first_command = None
+            else:
+                remaining = timeout_budget if fresh_wait else max(1.0, deadline - time.monotonic())
+                fresh_wait = False
+                command = listen(timeout=remaining)
 
             if command_lock.locked():
                 break
 
             if not command:
+                status = last_listen_status()
+                if status == "aborted":
+                    break
+                if status in ("unrecognized", "error") and time.monotonic() < deadline:
+                    if status == "error":
+                        time.sleep(0.1)
+                    else:
+                        update_ui_state("listening", "Не расслышала, повторите...")
+                    continue
                 # Время активности вышло — возврат в спящий режим
                 stop_speaking()
                 beep()
@@ -435,11 +452,17 @@ def _voice_session():
             if normalized in INTERRUPT_WORDS:
                 stop_speaking()
                 update_ui_state("listening", "Молчу. Жду следующую команду.")
+                timeout_budget = get_active_timeout()
+                deadline = time.monotonic() + timeout_budget
+                fresh_wait = True
                 continue
 
             # Обрабатываем команду с блокировкой
             with command_lock:
                 process_command(command, is_voice=True)
+            timeout_budget = get_active_timeout()
+            deadline = time.monotonic() + timeout_budget
+            fresh_wait = True
 
 
 def _create_tray_image():
@@ -585,8 +608,10 @@ def _process_command(command: str, is_voice: bool = False):
         set_ui_dialog("ПЯТНИЦА ⚡", msg)
         speak(msg, block=True)
 
-    # После завершения речи возвращаем сферу в режим ожидания
-    update_ui_state("idle", "Ожидаю команду...")
+    # После завершения текстовой команды возвращаем сферу в режим ожидания.
+    # В голосовом диалоге следующее состояние (listening) выставит цикл _voice_session.
+    if not is_voice:
+        update_ui_state("idle", "Ожидаю команду...")
 
 
 WEBVIEW2_URL = "https://go.microsoft.com/fwlink/p/?LinkId=2124703"

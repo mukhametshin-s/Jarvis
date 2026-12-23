@@ -1,6 +1,4 @@
 import datetime
-import webbrowser
-from urllib.parse import quote_plus
 
 import psutil
 import requests
@@ -23,13 +21,16 @@ from assistant.commands import (
     music_next,
     music_play_pause,
     music_previous,
+    open_url as internal_open_url,
     open_yandex_music as internal_open_music,
     open_youtube as internal_open_youtube,
+    resolve_website_url,
     format_duration,
     start_timer,
     volume_down,
     volume_mute,
     volume_up,
+    youtube_search as internal_youtube_search,
 )
 from assistant.memory import memory_manager
 
@@ -80,6 +81,9 @@ def tool_launch_app(app_name: str) -> str:
     Запускает программу, игру или приложение на компьютере (например: блокнот, хром, телеграм, dota 2, discord, калькулятор, проводник и др.).
     Параметр app_name: название программы или приложения.
     """
+    app_name = str(app_name or "").strip()
+    if not app_name:
+        return "Не удалось запустить приложение: не указано название."
     try:
         if internal_launch_app(app_name):
             return f"Приложение '{app_name}' успешно запущено."
@@ -89,6 +93,8 @@ def tool_launch_app(app_name: str) -> str:
             return f"Приложение '{launched_name or app_name}' успешно запущено."
         if status == "ambiguous":
             return f"Найдено несколько вариантов для '{app_name}': {', '.join(choices[:5])}."
+        if status == "error":
+            return f"Не удалось запустить '{app_name}' из-за ошибки запуска."
         return f"Не удалось найти или запустить '{app_name}'. Попробуйте уточнить название."
     except Exception as e:
         return f"Ошибка запуска {app_name}: {str(e)}"
@@ -194,11 +200,34 @@ def tool_web_search(query: str) -> str:
     Открывает браузер и выполняет поиск в интернете по запросу пользователя.
     Параметр query: поисковый запрос.
     """
+    query = str(query or "").strip()
+    if not query:
+        return "Не удалось выполнить поиск: пустой запрос."
     try:
-        internal_google_search(query)
-        return f"Поиск в интернете по запросу '{query}' открыт в браузере."
+        if internal_google_search(query):
+            return f"Поиск в интернете по запросу '{query}' открыт в браузере."
+        return f"Не удалось открыть браузер для поиска '{query}'."
     except Exception as e:
         return f"Ошибка при открытии поиска: {str(e)}"
+
+
+def tool_open_website(site: str) -> str:
+    """
+    Открывает сайт в браузере по названию (например: вк, ютуб, википедия, гитхаб) или домену/URL.
+    Параметр site: название сайта, домен или https-адрес.
+    """
+    site = str(site or "").strip()
+    if not site:
+        return "Не удалось открыть сайт: не указан адрес."
+    try:
+        url = resolve_website_url(site)
+        if not url:
+            return f"Не удалось распознать адрес сайта '{site}'."
+        if internal_open_url(url):
+            return f"Сайт '{site}' ({url}) открыт в браузере."
+        return f"Не удалось открыть сайт '{site}' в браузере."
+    except Exception as e:
+        return f"Ошибка открытия сайта: {str(e)}"
 
 
 def tool_open_youtube(query: str = "") -> str:
@@ -206,13 +235,15 @@ def tool_open_youtube(query: str = "") -> str:
     Открывает видеохостинг YouTube в браузере или ищет видео по запросу.
     Параметр query: если указан, ищет видео по этой теме, если пустой — открывает главную страницу YouTube.
     """
+    query = str(query or "").strip()
     try:
         if query:
-            url = f"https://www.youtube.com/results?search_query={quote_plus(query)}"
-            webbrowser.open(url)
-            return f"Видео по запросу '{query}' открыто на YouTube."
-        internal_open_youtube()
-        return "YouTube открыт."
+            if internal_youtube_search(query):
+                return f"Поиск видео '{query}' открыт на YouTube."
+            return "Не удалось открыть YouTube в браузере."
+        if internal_open_youtube():
+            return "YouTube открыт."
+        return "Не удалось открыть YouTube в браузере."
     except Exception as e:
         return f"Ошибка открытия YouTube: {str(e)}"
 
@@ -220,8 +251,9 @@ def tool_open_youtube(query: str = "") -> str:
 def tool_open_music() -> str:
     """Открывает музыкальный сервис (Яндекс.Музыка)."""
     try:
-        internal_open_music()
-        return "Яндекс Музыка открыта."
+        if internal_open_music():
+            return "Яндекс Музыка открыта."
+        return "Не удалось открыть Яндекс Музыку в браузере."
     except Exception as e:
         return f"Ошибка открытия музыки: {str(e)}"
 
@@ -234,14 +266,17 @@ def tool_media_control(action: str) -> str:
     try:
         action = str(action if action is not None else "").lower().strip()
         if action in ["play_pause", "pause", "play", "стоп", "пауза", "пуск"]:
-            music_play_pause()
-            return "Воспроизведение переключено."
+            if music_play_pause():
+                return "Воспроизведение переключено."
+            return "Не удалось отправить команду воспроизведения."
         if action in ["next", "следующий", "вперед"]:
-            music_next()
-            return "Включен следующий трек."
+            if music_next():
+                return "Включен следующий трек."
+            return "Не удалось переключить на следующий трек."
         if action in ["previous", "prev", "предыдущий", "назад"]:
-            music_previous()
-            return "Включен предыдущий трек."
+            if music_previous():
+                return "Включен предыдущий трек."
+            return "Не удалось переключить на предыдущий трек."
         return f"Неизвестное действие воспроизведения: {action}"
     except Exception as e:
         return f"Ошибка управления мультимедиа: {str(e)}"
@@ -255,14 +290,17 @@ def tool_volume_control(action: str) -> str:
     try:
         action = str(action if action is not None else "").lower().strip()
         if action in ["up", "громче", "прибавить"]:
-            volume_up()
-            return "Громкость увеличена."
+            if volume_up():
+                return "Громкость увеличена."
+            return "Не удалось увеличить громкость."
         if action in ["down", "тише", "убавить"]:
-            volume_down()
-            return "Громкость уменьшена."
+            if volume_down():
+                return "Громкость уменьшена."
+            return "Не удалось уменьшить громкость."
         if action in ["mute", "без_звука", "выключить_звук", "мут"]:
-            volume_mute()
-            return "Звук переключен."
+            if volume_mute():
+                return "Звук переключен."
+            return "Не удалось переключить звук."
         return f"Неизвестная команда громкости: {action}"
     except Exception as e:
         return f"Ошибка управления громкостью: {str(e)}"
@@ -274,7 +312,7 @@ def tool_take_screenshot() -> str:
         res = internal_make_screenshot()
         if res:
             return f"Скриншот экрана сохранён: {res}"
-        return "Скриншот экрана успешно сделан и сохранён."
+        return "Не удалось сохранить скриншот экрана."
     except Exception as e:
         return f"Ошибка создания скриншота: {str(e)}"
 
@@ -383,8 +421,9 @@ def tool_power_control(action: str) -> str:
     try:
         action = str(action if action is not None else "").lower().strip()
         if action in ["lock", "заблокировать"]:
-            lock_windows()
-            return "Компьютер заблокирован."
+            if lock_windows():
+                return "Компьютер заблокирован."
+            return "Не удалось заблокировать компьютер."
         if action in ("shutdown", "restart", "выключить", "перезагрузить"):
             return "Не выполнено. Нужна прямая команда пользователя и подтверждение."
         return f"Неизвестное действие питания: {action}"
@@ -434,6 +473,7 @@ ALL_TOOLS = [
     tool_search_files,
     tool_get_weather,
     tool_web_search,
+    tool_open_website,
     tool_open_youtube,
     tool_open_music,
     tool_media_control,
@@ -458,6 +498,7 @@ TOOL_DISPATCHER = {
     "tool_search_files": lambda args: tool_search_files(args.get("query", "")),
     "tool_get_weather": lambda args: tool_get_weather(args.get("city", "")),
     "tool_web_search": lambda args: tool_web_search(args.get("query", "")),
+    "tool_open_website": lambda args: tool_open_website(args.get("site", "")),
     "tool_open_youtube": lambda args: tool_open_youtube(args.get("query", "")),
     "tool_open_music": lambda args: tool_open_music(),
     "tool_media_control": lambda args: tool_media_control(args.get("action", "")),
@@ -542,6 +583,18 @@ OPENAI_TOOLS_SCHEMA = [
                 "type": "object",
                 "properties": {"query": {"type": "string", "description": "Поисковый запрос"}},
                 "required": ["query"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "tool_open_website",
+            "description": "Открывает сайт в браузере по названию (вк, ютуб, википедия, гитхаб и т.д.) или домену/URL.",
+            "parameters": {
+                "type": "object",
+                "properties": {"site": {"type": "string", "description": "Название сайта, домен или https-адрес"}},
+                "required": ["site"],
             },
         },
     },

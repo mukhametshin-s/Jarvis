@@ -24,8 +24,58 @@ SYSTEM_PROMPT = """Ты — Пятница (Friday), персональный г
 ВАЖНЫЕ ПРАВИЛА:
 1. Твои ответы произносятся вслух голосовым движком (TTS). Отвечай максимально кратко, живо и естественно (1-2 предложения).
 2. НЕ используй markdown-разметку (*, #, `, _), смайлики и списки — только чистый текст для озвучивания.
-3. Если запрос пользователя подразумевает действие на компьютере (открыть программу, закрыть, найти файл, погода, убавить звук, скриншот, таймер, статус ПК и т.д.) — ОБЯЗАТЕЛЬНО вызывай соответствующий инструмент (tool).
+3. Если запрос пользователя подразумевает действие на компьютере (открыть программу или сайт, закрыть, найти файл, найти в интернете, погода, убавить звук, скриншот, таймер, статус ПК и т.д.) — ОБЯЗАТЕЛЬНО вызывай соответствующий инструмент (tool).
+4. НИКОГДА не утверждай, что действие выполнено (открыла, запустила, нашла, закрыла, поставила, изменила звук и т.д.), если в этом же запросе НЕ был вызван инструмент и НЕ получено подтверждение успеха. Если инструмент вернул ошибку или не подходит — честно скажи об этом.
 """
+
+_ACTION_REQUEST_RE = re.compile(
+    r"\b(?:открой|открыть|запусти|запустить|включи|включить|закрой|закрыть|"
+    r"выключи|выключить|найди|найти|поищи|поищем|загугли|погугли|"
+    r"поставь|поставить|убавь|прибавь|переключи|заблокируй|скриншот|"
+    r"таймер|отметь|добавь)\b",
+    re.IGNORECASE,
+)
+_FAKE_COMPLETION_RE = re.compile(
+    r"\b(?:открываю|открыл|открыла|открыто|открыт|запускаю|запустил|запустила|запущен|"
+    r"включаю|включил|включила|ищу|нашла|нашел|нашёл|закрываю|закрыл|закрыла|"
+    r"выполнил|выполнила|выполнено|выполнена|готово|сделал|сделала|"
+    r"поставил|поставила|убавил|убавила|прибавил|прибавила|"
+    r"переключил|переключила|заблокировал|заблокировала|сохранил|сохранила)\b",
+    re.IGNORECASE,
+)
+_HONEST_REFUSAL_MARKERS = (
+    "не смог", "не могу", "не удалось", "не умею", "не получилось",
+    "ошибка", "нет доступа", "не найден", "не найдено", "недоступ",
+    "не выполнено", "нужна прямая команда", "неизвестн", "недопустим",
+    "уточни", "попробуйте", "попробуй",
+)
+
+
+def tool_result_failed(text: str) -> bool:
+    """Возвращает True, если строка результата инструмента сообщает об ошибке или отказе."""
+    lowered = str(text or "").lower()
+    return any(marker in lowered for marker in _HONEST_REFUSAL_MARKERS)
+
+
+def response_has_honest_refusal(text: str) -> bool:
+    """Возвращает True, если ответ честно сообщает о невозможности или ошибке."""
+    lowered = str(text or "").lower()
+    return any(marker in lowered for marker in _HONEST_REFUSAL_MARKERS)
+
+
+def looks_like_fake_action_claim(user_text: str, assistant_text: str) -> bool:
+    """Детектор ответа «только на словах»: пользователь просил действие, инструмент не вызывался, а ИИ отчитался об успехе."""
+    if not user_text or not assistant_text:
+        return False
+    if response_has_honest_refusal(assistant_text):
+        return False
+    return bool(_ACTION_REQUEST_RE.search(user_text) and _FAKE_COMPLETION_RE.search(assistant_text))
+
+
+FAKE_ACTION_FALLBACK = (
+    "Я не смогла реально выполнить это действие. Попробуйте сказать короче, "
+    "например: открой браузер или найди запрос в интернете."
+)
 
 
 class UniversalAIBrain:
@@ -53,14 +103,15 @@ class UniversalAIBrain:
     def _execute_openai_tool_calls(self, tool_calls):
         results = []
         for tc in tool_calls:
-            fn_name = tc.function.name
+            fn_name = getattr(getattr(tc, "function", None), "name", "")
             try:
                 fn_args = json.loads(tc.function.arguments or "{}")
                 if not isinstance(fn_args, dict):
-                    raise ValueError
+                    raise ValueError("arguments must be object")
                 res = TOOL_DISPATCHER[fn_name](fn_args)
-            except (KeyError, ValueError, TypeError, AttributeError):
-                res = "Недопустимая функция или аргументы."
+            except (KeyError, ValueError, TypeError, AttributeError) as error:
+                print(f"⚠️ Ошибка вызова инструмента '{fn_name}': {error}")
+                res = f"Не удалось выполнить действие '{fn_name}': недопустимая функция или аргументы."
             results.append({"tool_call_id": tc.id, "name": fn_name, "content": str(res)})
         return results
 
@@ -82,6 +133,7 @@ class UniversalAIBrain:
         if not choices:
             return None
         msg = choices[0].message
+        tool_results = []
 
         if msg.tool_calls:
             messages.append(msg)
@@ -103,13 +155,23 @@ class UniversalAIBrain:
             except Exception:
                 final_text = ""
             if not final_text:
-                final_text = " ".join(tr["content"] for tr in tool_results) or "Нет ответа."
+                final_text = " ".join(tr["content"] for tr in tool_results) or "Не удалось получить результат выполнения."
         else:
             final_text = (msg.content or "").strip()
 
         from assistant.ollama_manager import strip_thinking
         final_text = strip_thinking(final_text)
         clean_text = _clean_tts_text(final_text)
+
+        if tool_results:
+            failed = [tr["content"] for tr in tool_results if tool_result_failed(tr["content"])]
+            if failed and not response_has_honest_refusal(clean_text):
+                print(f"⚠️ ИИ скрыл ошибку инструмента, возвращаю реальный результат: {failed}")
+                clean_text = _clean_tts_text(" ".join(failed))
+        elif looks_like_fake_action_claim(user_text, clean_text):
+            print(f"⚠️ Перехвачен ответ без вызова инструмента на '{user_text}': {clean_text}")
+            clean_text = FAKE_ACTION_FALLBACK
+
         if save_history:
             memory_manager.add_message("user", user_text)
             memory_manager.add_message("assistant", clean_text)
