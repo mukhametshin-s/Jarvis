@@ -22,6 +22,7 @@ from assistant.commands import (
     is_screenshot_name,
     music_previous,
     open_application,
+    open_folder_reply,
     open_last_screenshot_reply,
     open_url as internal_open_url,
     open_yandex_music as internal_open_music,
@@ -131,8 +132,8 @@ def tool_get_running_apps() -> str:
 
 def tool_search_files(query: str) -> str:
     """
-    Ищет файлы на компьютере по названию в пользовательских папках (Рабочий стол, Документы, Загрузки и др.).
-    Параметр query: имя файла или его часть.
+    Ищет файлы и папки на компьютере по названию в пользовательских папках (Рабочий стол, Документы, Загрузки и др.).
+    Параметр query: имя файла или папки либо его часть.
     """
     try:
         return format_file_search_results(query)
@@ -338,6 +339,20 @@ def tool_take_screenshot() -> str:
         return f"Ошибка создания скриншота: {str(e)}"
 
 
+def tool_open_folder(name: str) -> str:
+    """
+    Находит папку по названию и открывает её в Проводнике (Документы, Загрузки, Рабочий стол, Изображения, любая другая папка).
+    Параметр name: название папки.
+    """
+    name = str(name or "").strip()
+    if not name:
+        return "Не указано название папки."
+    try:
+        return open_folder_reply(name)
+    except Exception as e:
+        return f"Ошибка открытия папки: {str(e)}"
+
+
 def tool_open_screenshot() -> str:
     """Открывает последний сделанный скриншот в программе просмотра изображений."""
     try:
@@ -500,6 +515,7 @@ ALL_TOOLS = [
     tool_close_app,
     tool_get_running_apps,
     tool_search_files,
+    tool_open_folder,
     tool_get_weather,
     tool_web_search,
     tool_open_website,
@@ -526,6 +542,7 @@ TOOL_DISPATCHER = {
     "tool_close_app": lambda args: tool_close_app(args.get("app_name", "")),
     "tool_get_running_apps": lambda args: tool_get_running_apps(),
     "tool_search_files": lambda args: tool_search_files(args.get("query", "")),
+    "tool_open_folder": lambda args: tool_open_folder(args.get("name", "")),
     "tool_get_weather": lambda args: tool_get_weather(args.get("city", "")),
     "tool_web_search": lambda args: tool_web_search(args.get("query", "")),
     "tool_open_website": lambda args: tool_open_website(args.get("site", "")),
@@ -586,11 +603,23 @@ OPENAI_TOOLS_SCHEMA = [
         "type": "function",
         "function": {
             "name": "tool_search_files",
-            "description": "Ищет файлы на компьютере по имени в пользовательских папках.",
+            "description": "Ищет файлы и папки на компьютере по имени в пользовательских папках.",
             "parameters": {
                 "type": "object",
-                "properties": {"query": {"type": "string", "description": "Имя файла или его часть"}},
+                "properties": {"query": {"type": "string", "description": "Имя файла или папки либо его часть"}},
                 "required": ["query"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "tool_open_folder",
+            "description": "Открывает папку в Проводнике по названию: Документы, Загрузки, Рабочий стол, Изображения или любая другая папка.",
+            "parameters": {
+                "type": "object",
+                "properties": {"name": {"type": "string", "description": "Название папки"}},
+                "required": ["name"],
             },
         },
     },

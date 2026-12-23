@@ -1790,26 +1790,137 @@ def get_tomorrow_tasks():
 # ПОИСК ФАЙЛОВ
 # =========================================================
 
-SEARCH_ROOTS = [
+# Известные папки пользователя: (названия, идентификатор в Windows, запасные имена в профиле).
+# Идентификатор нужен, потому что «Документы» и «Рабочий стол» часто переехали в OneDrive
+# или на другой диск, а имя зависит от языка системы.
+_KNOWN_FOLDERS = (
+    (("рабочий стол", "desktop"),
+     "B4BFCC3A-DB2C-424C-B029-7FE99A87C641", ("Desktop", "Рабочий стол")),
+    (("документы", "мои документы", "documents"),
+     "FDD39AD0-238F-46AF-ADB4-6C85480369C7", ("Documents", "Документы")),
+    (("загрузки", "downloads", "скачанное", "скачанные файлы", "мои загрузки"),
+     "374DE290-123F-4565-9164-39C4925E467B", ("Downloads", "Загрузки")),
+    (("изображения", "картинки", "фотографии", "фото", "мои рисунки", "pictures", "images"),
+     "33E28130-4E1E-4676-835A-98395C3BC3BB", ("Pictures", "Изображения")),
+    (("музыка", "моя музыка", "music"),
+     "4BD8D571-6D19-48D3-BE97-422220080E43", ("Music", "Музыка")),
+    (("видео", "видеозаписи", "мои видеозаписи", "videos"),
+     "18989B1D-99B5-49FC-B5E4-9B09B2F5E3E8", ("Videos", "Видео")),
+    (("onedrive", "ван драйв", "ондрайв"), None, ("OneDrive",)),
+    (("домашняя", "домашняя папка", "папка пользователя", "пользователь", "user", "home"), None, ()),
+)
 
-    Path.home() / "Documents",
 
-    Path.home() / "Desktop",
+def _shell_known_folder(folder_id):
+    """Путь к папке пользователя по идентификатору Windows (с учётом переноса в OneDrive)."""
+    if not folder_id or not hasattr(ctypes, "windll"):
+        return None
+    try:
+        import uuid
+        from ctypes import wintypes
 
-    Path.home() / "Downloads",
+        guid = uuid.UUID(folder_id)
+        data4 = (ctypes.c_ubyte * 8).from_buffer_copy(guid.bytes[8:])
+        class GUID(ctypes.Structure):
+            _fields_ = [
+                ("Data1", wintypes.DWORD),
+                ("Data2", wintypes.WORD),
+                ("Data3", wintypes.WORD),
+                ("Data4", ctypes.c_ubyte * 8),
+            ]
 
-    Path.home() / "Документы",
+        folder_guid = GUID(guid.time_low, guid.time_mid, guid.time_hi_version, data4)
+        buffer = ctypes.c_wchar_p()
+        shell32 = ctypes.windll.shell32
+        shell32.SHGetKnownFolderPath.argtypes = [
+            ctypes.POINTER(GUID), wintypes.DWORD, wintypes.HANDLE, ctypes.POINTER(ctypes.c_wchar_p)]
+        shell32.SHGetKnownFolderPath.restype = ctypes.c_long
+        if shell32.SHGetKnownFolderPath(ctypes.byref(folder_guid), 0, None, ctypes.byref(buffer)) != 0:
+            return None
+        path = buffer.value
+        ctypes.windll.ole32.CoTaskMemFree(buffer)
+        return path
+    except Exception:
+        return None
 
-    Path.home() / "Рабочий стол",
 
-    Path.home() / "OneDrive" / "Документы",
+def _profile_bases():
+    """Где искать папки пользователя: профиль и все варианты OneDrive."""
+    home = Path.home()
+    bases = [home]
+    for variable in ("OneDrive", "OneDriveConsumer", "OneDriveCommercial"):
+        value = os.environ.get(variable)
+        if value:
+            bases.append(Path(value))
+    bases.append(home / "OneDrive")
+    return bases
 
-    Path.home() / "OneDrive" / "Documents",
 
-    Path.home() / "OneDrive" / "Desktop",
+def _unique_paths(paths):
+    seen, result = set(), []
+    for path in paths:
+        key = os.path.normcase(str(path))
+        if key not in seen:
+            seen.add(key)
+            result.append(Path(path))
+    return result
 
-    Path.home() / "OneDrive" / "Рабочий стол"
-]
+
+def known_folder_paths(index):
+    """Все существующие варианты расположения одной из папок _KNOWN_FOLDERS."""
+    _, folder_id, fallbacks = _KNOWN_FOLDERS[index]
+    candidates = []
+    shell_path = _shell_known_folder(folder_id)
+    if shell_path:
+        candidates.append(Path(shell_path))
+    for base in _profile_bases():
+        candidates.extend(base / name for name in fallbacks)
+    if not folder_id and not fallbacks:
+        candidates.append(Path.home())
+    return [path for path in _unique_paths(candidates) if path.is_dir()]
+
+
+def _stem_words(text):
+    """«музыку», «Музыка» -> «музык»: падежные окончания не мешают сравнению."""
+    words = re.sub(r"[^a-zа-я0-9]+", " ", normalize_text(str(text or ""))).split()
+    words = [word for word in words if word not in ("мой", "мою", "мое", "мои", "моя")]
+    return " ".join(
+        re.sub(r"(?:ами|ях|ах|ов|ей|ой|ом|ем|ым|ие|ые|ий|ый|[аяуюеыиоьй])$", "", word)
+        if len(word) > 3 else word
+        for word in words
+    )
+
+
+def find_known_folder(name):
+    """Стандартная папка пользователя по названию («документы», «загрузки», «рабочий стол»)."""
+    query = _stem_words(name)
+    if not query:
+        return None
+    for index, (aliases, _, _) in enumerate(_KNOWN_FOLDERS):
+        if any(_stem_words(alias) == query for alias in aliases):
+            paths = known_folder_paths(index)
+            if paths:
+                return paths[0]
+    if query in (_stem_words("скриншоты"), _stem_words("скриншот")) and SCREENSHOT_DIR.is_dir():
+        return SCREENSHOT_DIR
+    return None
+
+
+def _default_search_roots():
+    roots = []
+    for index in range(6):  # от «Рабочего стола» до «Видео»; OneDrive целиком не обходим
+        roots.extend(known_folder_paths(index))
+    home = Path.home()
+    roots.extend(
+        base / name
+        for base in (home, home / "OneDrive")
+        for name in ("Documents", "Desktop", "Downloads", "Pictures", "Music", "Videos",
+                     "Документы", "Рабочий стол", "Загрузки", "Изображения", "Музыка", "Видео")
+    )
+    return _unique_paths(roots)
+
+
+SEARCH_ROOTS = _default_search_roots()
 
 
 SEARCH_SKIP_DIRS = {
@@ -1820,8 +1931,13 @@ SEARCH_SKIP_DIRS = {
 
 SEARCH_LIMIT = 10
 
+# Поиск папок не должен зависать на огромных деревьях.
+FOLDER_SEARCH_MAX_DEPTH = 6
+FOLDER_SEARCH_SECONDS = 8.0
+
 
 def search_files(query):
+    """Ищет по имени файлы и папки (включая сами папки из SEARCH_ROOTS)."""
 
     query = normalize_text(
         query
@@ -1839,6 +1955,14 @@ def search_files(query):
 
             continue
 
+        if query in normalize_text(root.name) and root not in results:
+
+            results.append(root)
+
+            if len(results) >= SEARCH_LIMIT:
+
+                return results
+
         # onerror: недоступные папки пропускаются, а не обрывают весь поиск.
         for dirpath, dirnames, filenames in os.walk(
             root,
@@ -1851,21 +1975,204 @@ def search_files(query):
                 if name not in SEARCH_SKIP_DIRS
             ]
 
-            for name in filenames:
+            for name in [*dirnames, *filenames]:
 
                 if query in normalize_text(
                     name
                 ):
 
-                    results.append(
-                        Path(dirpath) / name
-                    )
+                    path = Path(dirpath) / name
+
+                    if path in results:
+
+                        continue
+
+                    results.append(path)
 
                     if len(results) >= SEARCH_LIMIT:
 
                         return results
 
     return results
+
+
+def _folder_score(query_words, query_stem, name):
+    """Насколько название папки подходит запросу: 100 точно, 80 начало, 60 слово, 40 часть."""
+    plain = normalize_text(name)
+    stem = _stem_words(name)
+    if not stem:
+        return 0
+    if plain == query_words or stem == query_stem:
+        return 100
+    if plain.startswith(query_words) or stem.startswith(query_stem):
+        return 80
+    if query_stem in stem.split() or query_words in plain.split():
+        return 60
+    if len(query_stem) >= 3 and query_stem in stem:
+        return 40
+    return 0
+
+
+def _top_level_candidates():
+    """Папки верхнего уровня профиля и дисков: сюда обычно кладут проекты и игры."""
+    parents = [Path.home()]
+    try:
+        for partition in psutil.disk_partitions(all=False):
+            if partition.mountpoint and "cdrom" not in (partition.opts or ""):
+                parents.append(Path(partition.mountpoint))
+    except Exception:
+        pass
+    for parent in _unique_paths(parents):
+        try:
+            for entry in os.scandir(parent):
+                if (
+                    entry.is_dir(follow_symlinks=False)
+                    and not entry.name.startswith((".", "$"))
+                    and entry.name.lower() not in ("appdata", "windows", "program files",
+                                                   "program files (x86)", "programdata")
+                ):
+                    yield Path(entry.path)
+        except OSError:
+            continue
+
+
+def find_folders(name, limit=5):
+    """Ищет папки по имени. Возвращает пути, лучшие совпадения первыми."""
+
+    query_words = normalize_text(name)
+    query_stem = _stem_words(name)
+
+    if not query_stem:
+
+        return []
+
+    scored = {}
+
+    def consider(path, depth):
+
+        score = _folder_score(query_words, query_stem, path.name)
+
+        if score:
+
+            key = os.path.normcase(str(path))
+
+            if key not in scored or scored[key][0] < (score, -depth):
+
+                scored[key] = ((score, -depth), path)
+
+    known = find_known_folder(name)
+
+    if known is not None:
+
+        scored[os.path.normcase(str(known))] = ((101, 0), known)
+
+    for path in _top_level_candidates():
+
+        consider(path, 1)
+
+    deadline = time.monotonic() + FOLDER_SEARCH_SECONDS
+
+    for root in SEARCH_ROOTS:
+
+        if not root.is_dir():
+
+            continue
+
+        consider(root, 0)
+
+        root_depth = len(root.parts)
+
+        for dirpath, dirnames, _ in os.walk(
+            root,
+            onerror=lambda error: None
+        ):
+
+            depth = len(Path(dirpath).parts) - root_depth + 1
+
+            dirnames[:] = [
+                dirname
+                for dirname in dirnames
+                if dirname not in SEARCH_SKIP_DIRS
+                and not dirname.startswith(".")
+            ] if depth < FOLDER_SEARCH_MAX_DEPTH and time.monotonic() < deadline else []
+
+            for dirname in dirnames:
+
+                consider(Path(dirpath) / dirname, depth)
+
+    ranked = sorted(
+        scored.values(),
+        key=lambda item: (item[0], -len(item[1].parts)),
+        reverse=True
+    )
+
+    return [path for _, path in ranked[:limit]]
+
+
+def open_folder(name, strict=False):
+    """
+    Находит папку по названию и открывает её в Проводнике.
+    strict=True — брать только точное совпадение или начало названия.
+    Возвращает (статус, путь, другие варианты): opened / error / not_found.
+    """
+
+    folders = find_folders(name)
+
+    if strict:
+
+        query_words = normalize_text(name)
+        query_stem = _stem_words(name)
+
+        folders = [
+            folder
+            for folder in folders
+            if _folder_score(query_words, query_stem, folder.name) >= 80
+        ]
+
+    if not folders:
+
+        return "not_found", None, []
+
+    if _startfile(
+        str(folders[0])
+    ):
+
+        return "opened", folders[0], folders[1:]
+
+    return "error", folders[0], folders[1:]
+
+
+def _folder_title(path):
+
+    return path.name or str(path)
+
+
+def open_folder_reply(name):
+    """Ответ ассистента на «открой папку X»: находит и открывает папку."""
+
+    status, path, others = open_folder(name)
+
+    if status == "not_found":
+
+        return f"Не нашла папку {name}."
+
+    if status == "error":
+
+        return f"Не получилось открыть папку {_folder_title(path)}."
+
+    reply = f"Открываю папку {_folder_title(path)}."
+
+    similar = [
+        _folder_title(folder)
+        for folder in others
+        if normalize_text(folder.name) == normalize_text(path.name)
+    ]
+
+    if similar:
+
+        reply += " Есть ещё папки с таким названием."
+
+    return reply
 
 
 def format_file_search_results(
@@ -1879,18 +2186,36 @@ def format_file_search_results(
     if not results:
 
         return (
-            f"Не нашёл файлов по запросу "
+            f"Не нашёл файлов и папок по запросу "
             f"{query}."
         )
+
+    folders = [path for path in results if path.is_dir()]
 
     if len(results) == 1:
 
         path = results[0]
 
+        if folders:
+
+            return f"Нашёл одну папку. {path.name}."
+
         return (
             "Нашёл один файл. "
             f"{path.parent.name}, "
             f"{path.name}."
+        )
+
+    if folders:
+
+        found_word = plural(len(results), "объект", "объекта", "объектов")
+
+        return (
+            f"Нашёл {len(results)} {found_word}. "
+            f"Самый подходящий: "
+            f"{results[0].name}, "
+            f"{'папка' if results[0].is_dir() else 'в папке'} "
+            f"{results[0].name if results[0].is_dir() else results[0].parent.name}."
         )
 
     found_word = plural(len(results), "файл", "файла", "файлов")
@@ -1971,6 +2296,17 @@ _OPEN_LAST_RE = re.compile(
 _OPEN_SHOT_DIR_RE = re.compile(
     r"(?:открой|открыть|покажи|показать)\s+папку\s+(?:со\s+|с\s+)?"
     + _SHOT_NOUN
+)
+
+
+# «Открой папку документы», «найди папку проекты на компьютере».
+_FOLDER_REQUEST_RE = re.compile(
+    r"(?:открой|открыть|покажи|показать|найди|найти|запусти|запустить|"
+    r"зайди в|зайти в|перейди в|перейти в|открой мне|покажи мне|найди мне)\s+"
+    r"(?:мне\s+)?(?:папк\w*|директори\w*|каталог\w*)\s+(?P<name>.+)"
+)
+_FOLDER_PLACE_TAIL_RE = re.compile(
+    r"\s+(?:на|в)\s+(?:компьютере|компе|пк|ноутбуке|диске|моих файлах)$"
 )
 
 
@@ -2658,6 +2994,19 @@ def _handle_open(command):
 
         return f"Не удалось открыть {app.name}: не нашла на этом компьютере."
 
+    # «Открой проекты»: это может быть папка на компьютере (точное название или его начало).
+    if len(target) >= 3:
+
+        folder_status, folder, _ = open_folder(target, strict=True)
+
+        if folder_status == "opened":
+
+            return f"Открываю папку {_folder_title(folder)}."
+
+        if folder_status == "error":
+
+            return f"Не получилось открыть папку {_folder_title(folder)}."
+
     # Незнакомое название: пусть разберётся ИИ («включи свет», «открой ту программу для рисования»).
     return None
 
@@ -3112,6 +3461,23 @@ def handle_command(text):
     if _RESTART_RE.fullmatch(phrase):
 
         return "__CONFIRM_RESTART__"
+
+    # =====================================================
+    # ПАПКИ
+    # =====================================================
+
+    folder_request = _FOLDER_REQUEST_RE.fullmatch(phrase)
+
+    if folder_request:
+
+        folder_name = _FOLDER_PLACE_TAIL_RE.sub(
+            "",
+            folder_request.group("name")
+        ).strip()
+
+        if folder_name:
+
+            return open_folder_reply(folder_name)
 
     # =====================================================
     # ОТКРЫТЬ / ЗАКРЫТЬ / НАЙТИ
