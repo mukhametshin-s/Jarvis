@@ -16,6 +16,8 @@ class OpenScreenshot(unittest.TestCase):
             ('SCREENSHOT_DIR', self.dir),
             ('_last_screenshot', None),
             ('_last_screenshot_time', 0.0),
+            ('_last_found', None),
+            ('_last_found_time', 0.0),
         ):
             patcher = patch.object(commands, target, value)
             patcher.start()
@@ -82,7 +84,7 @@ class OpenScreenshot(unittest.TestCase):
             commands.handle_command('открой его')
             start.assert_called_once_with(str(path.resolve()))
             start.reset_mock()
-            commands._last_screenshot_time = time.time() - 10_000
+            commands._last_found_time = time.time() - 10_000
             commands.handle_command('открой его')
             start.assert_not_called()
 

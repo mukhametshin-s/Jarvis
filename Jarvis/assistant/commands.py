@@ -1936,6 +1936,257 @@ FOLDER_SEARCH_MAX_DEPTH = 6
 FOLDER_SEARCH_SECONDS = 8.0
 
 
+# =========================================================
+# ПАМЯТЬ О ПОСЛЕДНЕМ НАЙДЕННОМ ФАЙЛЕ / ПАПКЕ
+# «Найди файл X» -> «открой его», «открой последний», «удали его».
+# =========================================================
+
+_last_found = None
+_last_found_time = 0.0
+
+# Сколько времени «его» относится к последнему найденному объекту.
+_RECENT_FOUND_SECONDS = 1800
+
+# Удаление выполняется только после подтверждения «да».
+_pending_delete = None
+_pending_delete_time = 0.0
+_DELETE_CONFIRM_SECONDS = 60
+
+_OPEN_VERBS_RE = r"(?:открой|открыть|покажи|показать|запусти|запустить|посмотри|посмотреть)"
+_FOUND_NOUN = r"(?:файл\w*|папк\w*|документ\w*|каталог\w*|директори\w*|результат\w*|объект\w*)"
+_FOUND_ADJ = (
+    r"(?:его|ее|это|этот|эту|тот|ту|последний|последнюю|последнее|"
+    r"найденный|найденную|найденное|первый|первую|нужный|нужную)"
+)
+_FOUND_TAIL = (
+    r"(?:\s+(?:который|которую|что)\s+(?:ты\s+)?(?:только что\s+)?"
+    r"(?:нашла|нашел|нашли|искала|искал)"
+    r"|\s+(?:только что|сейчас|оттуда|снова|еще раз|заново))?"
+)
+_FOUND_REF = (
+    r"(?:" + _FOUND_ADJ + r"(?:\s+" + _FOUND_ADJ + r")*(?:\s+" + _FOUND_NOUN + r")?"
+    r"|(?:" + _FOUND_ADJ + r"\s+)*" + _FOUND_NOUN + r")"
+)
+_OPEN_FOUND_RE = re.compile(
+    r"(?:(?:а\s+)?(?:теперь|тогда)\s+)?"
+    + _OPEN_VERBS_RE
+    + r"(?:\s+мне)?\s+"
+    + _FOUND_REF
+    + _FOUND_TAIL
+)
+_OPEN_FOUND_FOLDER_RE = re.compile(
+    r"(?:(?:а\s+)?(?:теперь|тогда)\s+)?"
+    + _OPEN_VERBS_RE
+    + r"(?:\s+мне)?\s+(?:папку|каталог|директорию)\s+(?:с|где лежит|где находится)\s+"
+    r"(?:ним|ней|ними|этим файлом|этим|файлом|найденным файлом)"
+)
+_DELETE_FOUND_RE = re.compile(
+    r"(?:(?:а\s+)?(?:теперь|тогда)\s+)?"
+    r"(?:удали|удалить|сотри|стереть|выброси|выбросить|убери|убрать)(?:\s+мне)?\s+"
+    + _FOUND_REF
+    + _FOUND_TAIL
+)
+_YES_RE = re.compile(
+    r"(?:да|ага|угу|давай|подтверждаю|подтверди|согласна|согласен|конечно|точно|"
+    r"да удали|да удаляй|удаляй|удали|да пожалуйста)"
+)
+_NO_RE = re.compile(r"(?:нет|не надо|не нужно|отмена|отмени|не удаляй|не стоит|стоп|ладно нет)")
+
+
+def _remember_found(path):
+    """Запоминает последний найденный / открытый файл или папку."""
+
+    global _last_found, _last_found_time, _pending_delete
+
+    if path is None:
+
+        return
+
+    _last_found = Path(
+        path
+    )
+
+    _last_found_time = time.time()
+
+    _pending_delete = None
+
+
+def get_last_found():
+    """Последний найденный объект, если он ещё существует и найден недавно."""
+
+    if (
+        _last_found is None
+        or time.time() - _last_found_time > _RECENT_FOUND_SECONDS
+    ):
+
+        return None
+
+    try:
+
+        return _last_found if _last_found.exists() else None
+
+    except OSError:
+
+        return None
+
+
+def _found_kind(path):
+
+    return "папку" if path.is_dir() else "файл"
+
+
+def _no_found_reply():
+
+    return (
+        "Я пока ничего не находила. "
+        "Скажите, например: «найди файл отчёт»."
+    )
+
+
+def open_last_found_reply(parent=False):
+    """«Открой его»: открывает последний найденный файл/папку (parent — папку, где он лежит)."""
+
+    path = get_last_found()
+
+    if path is None:
+
+        return _no_found_reply()
+
+    if (
+        not parent
+        and _last_screenshot is not None
+        and path == _last_screenshot
+    ):
+
+        return open_last_screenshot_reply()
+
+    target = path.parent if parent else path
+
+    if _startfile(
+        str(target.resolve())
+    ):
+
+        if parent:
+
+            return f"Открываю папку {_folder_title(target)}."
+
+        return f"Открываю {_found_kind(path)} {path.name}."
+
+    return f"Не получилось открыть {_found_kind(target)} {target.name or target}."
+
+
+def _move_to_recycle_bin(path):
+    """Отправляет файл или папку в корзину Windows (не удаляет насовсем)."""
+
+    method = "DeleteDirectory" if path.is_dir() else "DeleteFile"
+
+    script = (
+        "Add-Type -AssemblyName Microsoft.VisualBasic; "
+        f"[Microsoft.VisualBasic.FileIO.FileSystem]::{method}"
+        "($env:JARVIS_DELETE_PATH, "
+        "'OnlyErrorDialogs', 'SendToRecycleBin')"
+    )
+
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
+    try:
+
+        result = subprocess.run(
+            ["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
+            env={**os.environ, "JARVIS_DELETE_PATH": str(path.resolve())},
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            creationflags=flags,
+            timeout=60
+        )
+
+    except (OSError, subprocess.SubprocessError) as error:
+
+        print("Ошибка удаления:", error)
+
+        return False
+
+    return result.returncode == 0 and not path.exists()
+
+
+def delete_last_found_reply():
+    """«Удали его»: спрашивает подтверждение для последнего найденного объекта."""
+
+    global _pending_delete, _pending_delete_time
+
+    path = get_last_found()
+
+    if path is None:
+
+        return (
+            _no_found_reply()
+            if _last_found is None
+            else "Найденного файла уже нет на месте."
+        )
+
+    _pending_delete = path
+
+    _pending_delete_time = time.time()
+
+    return (
+        f"Удалить {_found_kind(path)} {path.name} в корзину? "
+        "Скажите «да» или «нет»."
+    )
+
+
+def _answer_pending_delete(text):
+    """Ответ на вопрос об удалении. None — фраза не про удаление, обработка идёт дальше."""
+
+    global _pending_delete
+
+    path = _pending_delete
+
+    if path is None:
+
+        return None
+
+    if time.time() - _pending_delete_time > _DELETE_CONFIRM_SECONDS:
+
+        _pending_delete = None
+
+        return None
+
+    phrase = intent.clean_phrase(
+        text
+    )
+
+    if _NO_RE.fullmatch(phrase):
+
+        _pending_delete = None
+
+        return "Хорошо, не удаляю."
+
+    if _YES_RE.fullmatch(phrase):
+
+        _pending_delete = None
+
+        if not path.exists():
+
+            return "Этого файла уже нет на месте."
+
+        kind = _found_kind(path)
+
+        if _move_to_recycle_bin(path):
+
+            return (
+                f"Готово. Файл {path.name} перемещён в корзину."
+                if kind == "файл"
+                else f"Готово. Папка {path.name} перемещена в корзину."
+            )
+
+        return f"Не получилось удалить {kind} {path.name}."
+
+    _pending_delete = None
+
+    return None
+
+
 def search_files(query):
     """Ищет по имени файлы и папки (включая сами папки из SEARCH_ROOTS)."""
 
@@ -2137,6 +2388,10 @@ def open_folder(name, strict=False):
         str(folders[0])
     ):
 
+        _remember_found(
+            folders[0]
+        )
+
         return "opened", folders[0], folders[1:]
 
     return "error", folders[0], folders[1:]
@@ -2191,6 +2446,11 @@ def format_file_search_results(
         )
 
     folders = [path for path in results if path.is_dir()]
+
+    # «Открой его» после поиска относится к самому подходящему результату.
+    _remember_found(
+        results[0]
+    )
 
     if len(results) == 1:
 
@@ -2276,9 +2536,6 @@ def make_screenshot():
 _last_screenshot = None
 _last_screenshot_time = 0.0
 
-# «Открой его» понимаем как скриншот только вскоре после его создания.
-_RECENT_SCREENSHOT_SECONDS = 300
-
 _SHOT_NOUN = r"(?:скриншот\w*|скрин\w*|снимок экрана|снимок)"
 
 _OPEN_SCREENSHOT_RE = re.compile(
@@ -2287,10 +2544,6 @@ _OPEN_SCREENSHOT_RE = re.compile(
     r"только что сделанный|только что|сделанный|сохраненный)\s+)*"
     + _SHOT_NOUN
     + r"(?:\s+(?:который|что)\s+.+|\s+(?:только что|недавно|сейчас)\b.*)?"
-)
-
-_OPEN_LAST_RE = re.compile(
-    r"(?:открой|открыть|покажи|показать)(?:\s+мне)?\s+(?:его|ее|этот файл)"
 )
 
 _OPEN_SHOT_DIR_RE = re.compile(
@@ -2319,6 +2572,10 @@ def _remember_screenshot(path):
     )
 
     _last_screenshot_time = time.time()
+
+    _remember_found(
+        path
+    )
 
 
 def is_screenshot_name(name):
@@ -3037,6 +3294,18 @@ def handle_command(text):
     )
 
     # =====================================================
+    # ОТВЕТ «да» / «нет» НА ВОПРОС ОБ УДАЛЕНИИ
+    # =====================================================
+
+    delete_answer = _answer_pending_delete(
+        text
+    )
+
+    if delete_answer is not None:
+
+        return delete_answer
+
+    # =====================================================
     # ПОМОЩЬ
     # =====================================================
 
@@ -3364,17 +3633,31 @@ def handle_command(text):
 
         return "Не получилось открыть папку со скриншотами."
 
-    if (
-        _OPEN_SCREENSHOT_RE.fullmatch(phrase)
-        or (
-            _OPEN_LAST_RE.fullmatch(phrase)
-            and _last_screenshot is not None
-            and time.time() - _last_screenshot_time
-            <= _RECENT_SCREENSHOT_SECONDS
-        )
-    ):
+    if _OPEN_SCREENSHOT_RE.fullmatch(phrase):
 
         return open_last_screenshot_reply()
+
+    # =====================================================
+    # «ОТКРОЙ ЕГО», «ОТКРОЙ ПОСЛЕДНИЙ», «УДАЛИ ЕГО» —
+    # последний найденный файл или папка
+    # =====================================================
+
+    if _OPEN_FOUND_FOLDER_RE.fullmatch(phrase):
+
+        return open_last_found_reply(parent=True)
+
+    if _OPEN_FOUND_RE.fullmatch(phrase):
+
+        if _last_found is None:
+
+            # Ничего не искали: пусть поймёт ИИ по истории диалога.
+            return None
+
+        return open_last_found_reply()
+
+    if _DELETE_FOUND_RE.fullmatch(phrase):
+
+        return delete_last_found_reply()
 
     if (
         "сделай скриншот и открой его"

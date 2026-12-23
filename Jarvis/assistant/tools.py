@@ -23,6 +23,7 @@ from assistant.commands import (
     music_previous,
     open_application,
     open_folder_reply,
+    open_last_found_reply,
     open_last_screenshot_reply,
     open_url as internal_open_url,
     open_yandex_music as internal_open_music,
@@ -353,6 +354,17 @@ def tool_open_folder(name: str) -> str:
         return f"Ошибка открытия папки: {str(e)}"
 
 
+def tool_open_last_found() -> str:
+    """
+    Открывает последний найденный или открытый файл либо папку.
+    Используй для «открой его», «открой последний», «открой найденный файл».
+    """
+    try:
+        return open_last_found_reply()
+    except Exception as e:
+        return f"Ошибка открытия: {str(e)}"
+
+
 def tool_open_screenshot() -> str:
     """Открывает последний сделанный скриншот в программе просмотра изображений."""
     try:
@@ -516,6 +528,7 @@ ALL_TOOLS = [
     tool_get_running_apps,
     tool_search_files,
     tool_open_folder,
+    tool_open_last_found,
     tool_get_weather,
     tool_web_search,
     tool_open_website,
@@ -543,6 +556,7 @@ TOOL_DISPATCHER = {
     "tool_get_running_apps": lambda args: tool_get_running_apps(),
     "tool_search_files": lambda args: tool_search_files(args.get("query", "")),
     "tool_open_folder": lambda args: tool_open_folder(args.get("name", "")),
+    "tool_open_last_found": lambda args: tool_open_last_found(),
     "tool_get_weather": lambda args: tool_get_weather(args.get("city", "")),
     "tool_web_search": lambda args: tool_web_search(args.get("query", "")),
     "tool_open_website": lambda args: tool_open_website(args.get("site", "")),
@@ -621,6 +635,14 @@ OPENAI_TOOLS_SCHEMA = [
                 "properties": {"name": {"type": "string", "description": "Название папки"}},
                 "required": ["name"],
             },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "tool_open_last_found",
+            "description": "Открывает последний найденный (через поиск) или открытый файл либо папку. Вызывай, когда пользователь говорит «открой его», «открой последний», «открой найденный файл» после поиска.",
+            "parameters": {"type": "object", "properties": {}},
         },
     },
     {
