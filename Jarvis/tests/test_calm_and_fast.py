@@ -1,4 +1,4 @@
-"""Регрессии 1.2.4: скорость команд, выключение микрофона, таймауты, спокойная сфера, точность ответов."""
+"""Регрессии 1.2.4–1.2.5: скорость команд, выключение микрофона, таймауты, спокойная сфера, точность ответов."""
 import re
 import threading
 import time
@@ -405,6 +405,51 @@ class AnswerAccuracy(unittest.TestCase):
         self.assertEqual(self.brain.last_error, 'Ollama не отвечает.')
         self.assertEqual(self.process({'gemini_api_key': 'k'}), (GOOD, True, False))
         self.assertEqual(self.process({'gemini_api_key': 'k'}, local='Свой ответ'), ('Свой ответ', False, False))
+
+
+class GeminiAccuracy(unittest.TestCase):
+    """Путь Gemini раньше оставался на temperature=0.7 и всегда с инструментами."""
+
+    def make_brain(self):
+        brain = gemini_ai.GeminiBrain.__new__(gemini_ai.GeminiBrain)
+        brain.client = MagicMock()
+        brain.chat = MagicMock()
+        brain.model_name = 'gemini-3.5-flash-lite'
+        return brain
+
+    def test_configs_use_low_temperature(self):
+        brain = self.make_brain()
+        normal = brain._build_config()
+        self.assertLessEqual(normal.temperature, 0.4)
+        self.assertEqual(normal.tools, gemini_ai.ALL_TOOLS)
+        knowledge = brain._build_config(knowledge=True)
+        self.assertLessEqual(knowledge.temperature, 0.2)
+        self.assertIsNone(knowledge.tools)
+        self.assertIn('Не придумывай', knowledge.system_instruction)
+
+    def test_knowledge_question_uses_fresh_chat_without_tools(self):
+        brain = self.make_brain()
+        fresh = MagicMock()
+        fresh.send_message.return_value = MagicMock(
+            text=GOOD, automatic_function_calling_history=[])
+        brain.client.chats.create.return_value = fresh
+        with patch.object(gemini_ai.memory_manager, 'add_message'):
+            self.assertEqual(brain.process(SKY), GOOD)
+        brain.client.chats.create.assert_called_once()
+        config = brain.client.chats.create.call_args.kwargs['config']
+        self.assertLessEqual(config.temperature, 0.2)
+        self.assertIsNone(config.tools)
+        fresh.send_message.assert_called_once_with(SKY)
+        brain.chat.send_message.assert_not_called()
+
+    def test_action_question_keeps_persistent_chat(self):
+        brain = self.make_brain()
+        brain.chat.send_message.return_value = MagicMock(
+            text='Всё отлично.', automatic_function_calling_history=[])
+        with patch.object(gemini_ai.memory_manager, 'add_message'):
+            self.assertEqual(brain.process('как дела'), 'Всё отлично.')
+        brain.client.chats.create.assert_not_called()
+        brain.chat.send_message.assert_called_once_with('как дела')
 
 
 class CalmSphere(unittest.TestCase):

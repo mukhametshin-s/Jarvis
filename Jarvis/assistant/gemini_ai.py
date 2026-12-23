@@ -7,6 +7,10 @@ from google.genai import types
 from config import load_settings
 from assistant.ai_brain import (
     FAKE_ACTION_FALLBACK,
+    KNOWLEDGE_PROMPT,
+    KNOWLEDGE_TEMPERATURE,
+    TEMPERATURE,
+    is_knowledge_question,
     looks_like_fake_action_claim,
     response_has_honest_refusal,
     tool_result_failed,
@@ -92,12 +96,20 @@ class GeminiBrain:
         key = load_settings().get("gemini_api_key", "").strip()
         return key or os.environ.get("GEMINI_API_KEY", "").strip()
 
-    def _build_config(self):
+    def _build_config(self, knowledge: bool = False):
+        if knowledge:
+            # Вопросы на знания идут без инструментов и без постоянной истории чата:
+            # как и у Ollama/OpenRouter, иначе модель отвлекается на инструменты и «фантазирует» в фактах.
+            return types.GenerateContentConfig(
+                tools=None,
+                system_instruction=KNOWLEDGE_PROMPT,
+                temperature=KNOWLEDGE_TEMPERATURE,
+            )
         full_prompt = SYSTEM_INSTRUCTION + memory_manager.get_system_prompt_context()
         return types.GenerateContentConfig(
             tools=ALL_TOOLS,
             system_instruction=full_prompt,
-            temperature=0.7,
+            temperature=TEMPERATURE,
         )
 
     @staticmethod
@@ -169,7 +181,15 @@ class GeminiBrain:
                 self._initialize()
                 if not self.is_available():
                     return None
-            chat = self.chat
+            if is_knowledge_question(user_text):
+                # Отдельный чат на один вопрос: постоянный чат с инструментами и историей
+                # не должен влиять на точность базового факта («почему небо голубое?»).
+                chat = self.client.chats.create(
+                    model=self.model_name,
+                    config=self._build_config(knowledge=True),
+                )
+            else:
+                chat = self.chat
 
         try:
             response = chat.send_message(user_text)
