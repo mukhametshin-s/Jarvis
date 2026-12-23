@@ -3,6 +3,7 @@ import os
 import re
 import shutil
 import subprocess
+import threading
 import time
 from difflib import SequenceMatcher
 from pathlib import Path
@@ -13,6 +14,44 @@ def normalize_name(name):
     name = str(name).lower().replace("ё", "е")
     name = re.sub(r"\.exe$", "", name)
     return re.sub(r"[^a-zа-я0-9]", "", name)
+
+
+def run_detached(action, wait=0.3):
+    """Выполняет запуск в отдельном потоке, не дожидаясь, пока программа откроется.
+
+    ShellExecute иногда возвращает управление только через секунды (браузер ещё стартует).
+    Ошибка «не найдено» приходит почти сразу, поэтому ждём ответ не дольше wait секунд:
+    пришёл — возвращаем его, не пришёл — запуск идёт, True.
+    """
+    result = {}
+    done = threading.Event()
+
+    def worker():
+        try:
+            result["value"] = action()
+        except Exception as error:
+            print("Ошибка запуска:", error)
+            result["value"] = False
+        finally:
+            done.set()
+
+    threading.Thread(target=worker, daemon=True).start()
+    return result["value"] if done.wait(wait) else True
+
+
+def _startfile(target, wait=0.3):
+    """os.startfile без ожидания. False — Windows сразу сообщила об ошибке."""
+    startfile = os.startfile
+
+    def action():
+        try:
+            startfile(target)
+            return True
+        except OSError as error:
+            print(f"Не удалось запустить {target}: {error}")
+            return False
+
+    return run_detached(action, wait)
 
 
 def get_start_menu_dirs():
@@ -94,32 +133,78 @@ class StoreApp:
 
 _start_apps_cache = (0.0, [])
 _START_APPS_TTL = 300
+_start_apps_lock = threading.Lock()
+_shortcuts_cache = {}  # папки меню «Пуск» -> список ярлыков
 
 
-def get_start_apps():
-    """Все программы из «Пуска» через Get-StartApps, включая приложения Microsoft Store."""
+def _load_start_apps():
+    """Спрашивает список программ у PowerShell. Это 1–3 секунды, поэтому список готовится заранее."""
     global _start_apps_cache
-    if os.name != "nt":
-        return []
-    loaded_at, apps = _start_apps_cache
-    if apps and time.monotonic() - loaded_at < _START_APPS_TTL:
-        return apps
     try:
         result = subprocess.run(
             ["powershell", "-NoProfile", "-NonInteractive", "-Command",
              "[Console]::OutputEncoding=[Text.Encoding]::UTF8; Get-StartApps | ConvertTo-Json -Compress"],
             stdin=subprocess.DEVNULL, capture_output=True, timeout=15,
-            creationflags=subprocess.CREATE_NO_WINDOW)
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         data = json.loads(result.stdout.decode("utf-8-sig", "replace") or "[]")
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         print("Не удалось получить список программ «Пуска»:", error)
-        return []
+        # Неудачу тоже запоминаем: иначе каждая команда заново ждала бы PowerShell до 15 секунд.
+        _start_apps_cache = (time.monotonic(), _start_apps_cache[1])
+        return
     items = data if isinstance(data, list) else [data]
     apps = [StoreApp(item["Name"], item["AppID"]) for item in items
             if isinstance(item, dict) and item.get("Name") and item.get("AppID")
             and not str(item["AppID"]).lower().startswith("http")]
     _start_apps_cache = (time.monotonic(), apps)
+
+
+def _refresh_start_apps():
+    with _start_apps_lock:
+        loaded_at = _start_apps_cache[0]
+        if not loaded_at or time.monotonic() - loaded_at >= _START_APPS_TTL:
+            _load_start_apps()
+
+
+def get_start_apps():
+    """Все программы из «Пуска» через Get-StartApps, включая приложения Microsoft Store.
+
+    Устаревший список отдаётся сразу, а обновляется в фоне: команда не ждёт PowerShell.
+    """
+    if os.name != "nt":
+        return []
+    loaded_at, apps = _start_apps_cache
+    if not loaded_at:
+        _refresh_start_apps()  # первый раз: ждём уже начатую при старте загрузку, а не запускаем вторую
+        return _start_apps_cache[1]
+    if time.monotonic() - loaded_at >= _START_APPS_TTL:
+        threading.Thread(target=_refresh_start_apps, daemon=True).start()
     return apps
+
+
+def list_shortcuts(refresh=False):
+    """Ярлыки меню «Пуск». Папки обходятся один раз, а не для каждого варианта названия."""
+    directories = tuple(get_start_menu_dirs())
+    if not refresh and directories in _shortcuts_cache:
+        return _shortcuts_cache[directories]
+    shortcuts = []
+    for directory in directories:
+        for pattern in ("*.lnk", "*.url"):
+            try:
+                shortcuts.extend(directory.rglob(pattern))
+            except OSError:
+                continue
+    _shortcuts_cache[directories] = shortcuts
+    return shortcuts
+
+
+def warm_up_async():
+    """Готовит списки программ в фоне при старте, чтобы первая команда не ждала."""
+    def worker():
+        list_shortcuts(refresh=True)
+        get_start_apps()
+
+    threading.Thread(target=worker, daemon=True).start()
 
 
 def _best_matches(app_name, candidates, min_score):
@@ -142,14 +227,10 @@ def find_app_shortcuts(app_name, min_score=1):
     """Ищет приложение в меню «Пуск»: сначала ярлыки, затем полный список с приложениями Store."""
     if not normalize_name(app_name):
         return []
-    shortcuts = []
-    for directory in get_start_menu_dirs():
-        for pattern in ("*.lnk", "*.url"):
-            try:
-                shortcuts.extend(directory.rglob(pattern))
-            except OSError:
-                continue
-    score, matches = _best_matches(app_name, shortcuts, min_score)
+    score, matches = _best_matches(app_name, list_shortcuts(), min_score)
+    if score < 80 or not all(match.exists() for match in matches):
+        # Не нашли или ярлык уже удалён: программу могли только что установить — перечитываем папки.
+        score, matches = _best_matches(app_name, list_shortcuts(refresh=True), min_score)
     if score < 80:
         store_score, store = _best_matches(app_name, get_start_apps(), min_score)
         if store_score > score:
@@ -213,11 +294,9 @@ def launch_from_start_menu(app_name, min_score=1):
     shell_target = SHELL_ALIASES.get(query)
 
     if shell_target:
-        try:
-            os.startfile(shell_target)
+        # Этот адрес может не существовать (Telegram установлен не из Store), поэтому ответа ждём дольше.
+        if _startfile(shell_target, wait=1.0):
             return "launched", app_name, []
-        except OSError as error:
-            print("Ошибка запуска Store-приложения, ищу ярлык:", error)
 
     # 2. Известные системные программы: сначала команда из PATH (нечёткий поиск
     #    по ярлыкам мог бы подхватить посторонний «calc» или «cmder»).
@@ -235,12 +314,6 @@ def launch_from_start_menu(app_name, min_score=1):
                     if isinstance(code, int) and not isinstance(code, bool) and code != 0:
                         print(f"Ошибка запуска приложения {executable}: код выхода {code}")
                         return "error", None, []
-                    if type(proc).__module__ == "subprocess":
-                        time.sleep(0.2)
-                        code = poll()
-                        if isinstance(code, int) and not isinstance(code, bool) and code != 0:
-                            print(f"Ошибка запуска приложения {executable}: код выхода {code}")
-                            return "error", None, []
                 return "launched", Path(executable).stem, []
 
             except OSError as error:
@@ -257,12 +330,8 @@ def launch_from_start_menu(app_name, min_score=1):
     if len(matches) == 1:
         shortcut = matches[0]
 
-        try:
-            os.startfile(str(shortcut))
+        if _startfile(str(shortcut)):
             return "launched", shortcut.stem, []
-
-        except OSError as error:
-            print("Ошибка запуска ярлыка:", error)
-            return "error", None, []
+        return "error", None, []
 
     return "not_found", None, []

@@ -173,7 +173,7 @@ class AppResilience(AppTestCase):
                 patch.object(app, 'error_sound') as error, \
                 patch.object(app, 'set_ui_dialog'), patch.object(app, 'speak'):
             app.process_command('сделай что-нибудь', is_voice=True)   # не должно бросать
-        self.assertEqual(ui.call_args_list[-1].args[0], 'idle')
+        self.assertIn(ui.call_args_list[-1].args[0], ('idle', 'muted'))
         error.assert_called_once()
         self.assertIsNone(app.pending_action)
 
@@ -184,11 +184,12 @@ class AppResilience(AppTestCase):
                 patch.object(app, 'update_ui_state') as ui, \
                 patch.object(app, 'error_sound', side_effect=RuntimeError('no sound')):
             app.process_command('команда')
-        self.assertEqual(ui.call_args_list[-1].args[0], 'idle')
+        self.assertIn(ui.call_args_list[-1].args[0], ('idle', 'muted'))
 
     def test_execute_text_command_exception_returns_to_idle(self):
         app = self.app
         with patch.object(app, 'process_command', side_effect=ValueError('boom')), \
+                patch.object(app, 'wake_listening', return_value=True), \
                 patch.object(app, 'update_ui_state') as ui:
             app.JarvisJsApi()._execute_text_command('привет')
         self.assertEqual(ui.call_args_list[-1].args[0], 'idle')
@@ -205,6 +206,7 @@ class AppResilience(AppTestCase):
             app.is_running = False
 
         with patch.object(app, '_voice_session', side_effect=session), \
+                patch.object(app, 'wake_listening', return_value=True), \
                 patch.object(app.time, 'sleep'), \
                 patch.object(app, 'update_ui_state') as ui:
             app.voice_loop()
@@ -224,6 +226,7 @@ class AppResilience(AppTestCase):
             app.is_running = False
 
         with patch.object(app, 'listen', side_effect=lambda timeout=None: next(phrases)), \
+                patch.object(app, 'wake_listening', return_value=True), \
                 patch.object(app.time, 'sleep'), patch.object(app, 'activation_sound'), \
                 patch.object(app, 'update_ui_state') as ui, patch.object(app, 'speak'), \
                 patch.object(app, 'wake_command', side_effect=lambda t: 'включи свет'), \
@@ -236,6 +239,7 @@ class AppResilience(AppTestCase):
     def test_voice_session_returns_on_shutdown_word(self):
         app = self.app
         with patch.object(app, 'listen', side_effect=['пятница', 'выключись']), \
+                patch.object(app, 'wake_listening', return_value=True), \
                 patch.object(app.time, 'sleep'), patch.object(app, 'wake_command', return_value=''), \
                 patch.object(app, 'activation_sound'), patch.object(app, 'update_ui_state'), \
                 patch.object(app, 'speak'), patch.object(app, 'stop_speaking'), \
@@ -260,10 +264,10 @@ class AppResilience(AppTestCase):
 
         def speak(text, block=True):
             spoken.append(text)
-            if len(spoken) == 2:        # «Возвращаюсь в режим ожидания» — завершаем сессию
-                app.is_running = False
+            app.is_running = False      # «Возвращаюсь в режим ожидания» — завершаем сессию
 
         with patch.object(app, 'get_active_timeout', return_value=3), \
+                patch.object(app, 'wake_listening', return_value=True), \
                 patch.object(app, 'listen', side_effect=['пятница', '']) as listen, \
                 patch.object(app.time, 'sleep'), patch.object(app, 'wake_command', return_value=''), \
                 patch.object(app, 'activation_sound'), patch.object(app, 'update_ui_state'), \

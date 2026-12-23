@@ -15,7 +15,14 @@ from assistant.speech import is_speaking, stop_speaking
 recognizer = sr.Recognizer()
 recognizer.operation_timeout = 10
 recognizer.dynamic_energy_threshold = True
-recognizer.pause_threshold = 1.1
+# Пауза, после которой фраза считается законченной. Короткая команда («открой Википедию»)
+# заканчивается быстро; в длинном вопросе люди делают паузы, поэтому там ждём дольше.
+recognizer.pause_threshold = 1.0
+SHORT_PAUSE_SECONDS = 0.7
+SHORT_PHRASE_SECONDS = 3.0
+# Конец речи ищем относительно её громкости: в шумной комнате уровень никогда не падал ниже
+# порога тишины, и запись тянулась до phrase_time_limit (15 секунд).
+SPEECH_END_RATIO = 0.1
 recognizer.phrase_threshold = 0.3
 
 # Пороги для защиты от «оглушения» динамической подстройкой шума на Windows.
@@ -124,7 +131,7 @@ def listen(timeout=None, phrase_time_limit=None):
     Поддерживает мгновенную отмену через abort_listening() и не захватывает
     собственный голос ассистента из динамиков ноутбука.
     """
-    global _listening
+    global _listening, _last_listen_status
     with _state_lock:
         _listening = True
         _last_listen_status = "empty"
@@ -179,18 +186,22 @@ def _listen(timeout=None, phrase_time_limit=None):
     report_audio_error(None)
     try:
         with microphone as source:
-            # Быстрая адаптация к фоновому шуму (только если ассистент не говорит и не прервано)
+            # Калибровка шума съедает первые 0,2 секунды фразы, поэтому делаем её один раз,
+            # а затем только если речь не распознали (дальше порог подстраивается сам в тишине).
             if not is_speaking() and not listen_abort_event.is_set():
-                now_mono = time.monotonic()
                 global _last_noise_adjust
-                if now_mono - _last_noise_adjust >= 30.0:
+                if not _last_noise_adjust:
                     recognizer.adjust_for_ambient_noise(source, duration=0.2)
-                    _last_noise_adjust = now_mono
+                    _last_noise_adjust = time.monotonic()
 
             seconds_per_buffer = float(source.CHUNK) / source.SAMPLE_RATE
-            pause_buffer_count = int(math.ceil(recognizer.pause_threshold / seconds_per_buffer))
+            long_pause = int(math.ceil(recognizer.pause_threshold / seconds_per_buffer))
+            short_pause = int(math.ceil(SHORT_PAUSE_SECONDS / seconds_per_buffer))
             non_speaking_buffer_count = int(math.ceil(recognizer.non_speaking_duration / seconds_per_buffer))
 
+            # Таймаут — по часам, а не только по числу прочитанных блоков: если драйвер отдаёт
+            # звук медленнее, 30 секунд ожидания растягивались на неопределённое время.
+            wait_started = time.monotonic()
             elapsed_time = 0
             frames = collections.deque()
             speaking_detected = False
@@ -213,7 +224,8 @@ def _listen(timeout=None, phrase_time_limit=None):
                     frames.popleft()
 
                 elapsed_time += seconds_per_buffer
-                if timeout is not None and elapsed_time > timeout:
+                waited = max(elapsed_time, time.monotonic() - wait_started)
+                if timeout is not None and waited > timeout:
                     _set_listen_status("timeout")
                     return ""
 
@@ -240,8 +252,10 @@ def _listen(timeout=None, phrase_time_limit=None):
 
             # 2. Записываем речь пользователя до паузы
             phrase_frames = list(frames)
+            phrase_started = time.monotonic()
             phrase_elapsed = 0
             pause_count = 0
+            speech_level = energy
 
             while True:
                 if listen_abort_event.is_set():
@@ -258,16 +272,18 @@ def _listen(timeout=None, phrase_time_limit=None):
                 phrase_frames.append(buffer)
                 phrase_elapsed += seconds_per_buffer
 
-                if phrase_time_limit and phrase_elapsed > phrase_time_limit:
+                if phrase_time_limit and max(phrase_elapsed, time.monotonic() - phrase_started) > phrase_time_limit:
                     break
 
                 energy = audioop.rms(buffer, source.SAMPLE_WIDTH)
-                if energy > recognizer.energy_threshold:
+                speech_level = max(speech_level, energy)
+                if energy > max(recognizer.energy_threshold, speech_level * SPEECH_END_RATIO):
                     pause_count = 0
                 else:
                     pause_count += 1
 
-                if pause_count > pause_buffer_count:
+                spoken = phrase_elapsed - pause_count * seconds_per_buffer
+                if pause_count > (short_pause if spoken <= SHORT_PHRASE_SECONDS else long_pause):
                     # Пользователь закончил говорить
                     break
 
@@ -304,6 +320,7 @@ def _listen(timeout=None, phrase_time_limit=None):
         _set_listen_status("unrecognized")
         return ""
     except sr.UnknownValueError:
+        _last_noise_adjust = 0.0  # возможно, за речь приняли шум: перед следующей фразой измерим его заново
         _set_listen_status("unrecognized")
         return ""
     except (sr.RequestError, OSError, ValueError) as error:

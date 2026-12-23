@@ -1,5 +1,5 @@
 from assistant import intent
-from assistant.app_launcher import launch_from_start_menu
+from assistant.app_launcher import _startfile, launch_from_start_menu, run_detached
 from assistant.app_closer import (
     close_app_window,
     is_blocked_process,
@@ -801,7 +801,7 @@ def _protocol_registered(scheme):
         return False
 
 
-def _spawn_and_verify(cmd, cwd=None, wait_sec=0.25):
+def _spawn_and_verify(cmd, cwd=None):
     """Запускает процесс и проверяет, что он не завершился сразу с ошибкой."""
     kwargs = {
         "stdin": subprocess.DEVNULL,
@@ -827,14 +827,6 @@ def _spawn_and_verify(cmd, cwd=None, wait_sec=0.25):
             if code != 0:
                 print(f"Процесс {cmd} завершился с кодом {code}")
                 return False
-        else:
-            # Реальный процесс ещё может упасть сразу после старта — короткая пауза и повторная проверка.
-            if type(proc).__module__ == "subprocess":
-                time.sleep(wait_sec)
-                code = poll()
-                if isinstance(code, int) and not isinstance(code, bool) and code != 0:
-                    print(f"Процесс {cmd} завершился с кодом {code}")
-                    return False
     return True
 
 
@@ -916,12 +908,8 @@ def _shell_open(target):
     # Для незарегистрированного протокола Windows показывает окно «Найти приложение» без ошибки.
     if len(scheme) > 1 and scheme != "shell" and ":" in target and not _protocol_registered(scheme):
         return False
-    try:
-        os.startfile(target)
-        return True
-    except OSError as error:
-        print(f"Не удалось открыть {target}: {error}")
-        return False
+    # Для shell:AppsFolder ошибка «нет такой программы» приходит чуть позже, чем для остальных.
+    return _startfile(target, wait=1.0 if scheme == "shell" else 0.3)
 
 
 def _launch_known_app(app):
@@ -956,11 +944,8 @@ def launch_app(app_name):
 
         steam_exe = find_app("steam")
         if hasattr(os, "startfile") and (_protocol_registered("steam") or steam_exe):
-            try:
-                os.startfile("steam://rungameid/570")
+            if _startfile("steam://rungameid/570"):
                 return True
-            except OSError as error:
-                print("Ошибка запуска Dota 2 через startfile:", error)
         if steam_exe:
             return _spawn_and_verify(
                 [steam_exe, "steam://rungameid/570"],
@@ -999,8 +984,7 @@ def launch_app(app_name):
             if _spawn_and_verify([app_path], cwd=cwd):
                 return True
             if hasattr(os, "startfile") and os.path.exists(app_path):
-                os.startfile(app_path)
-                return True
+                return _startfile(app_path)
             return False
 
     except Exception as error:
@@ -1323,12 +1307,18 @@ def resolve_website_url(name_or_url):
 
 
 def open_url(url):
-    """Открывает http/https URL в браузере и возвращает True только при реальном успехе."""
+    """Открывает http/https URL в браузере. False — если Windows сразу сообщила об ошибке.
+
+    Не ждёт, пока браузер запустится: на холодном старте это занимало несколько секунд.
+    """
     parsed = urlparse(str(url or "").strip())
     if parsed.scheme not in ("http", "https") or not parsed.netloc:
         return False
     target = str(url).strip()
+    return run_detached(lambda: _open_in_browser(target), wait=0.5)
 
+
+def _open_in_browser(target):
     try:
         if webbrowser.open(target):
             return True

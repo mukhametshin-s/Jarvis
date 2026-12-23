@@ -283,7 +283,7 @@ class Weather(unittest.TestCase):
 
 class Hud(unittest.TestCase):
     def test_wake_word_is_not_hardcoded(self):
-        self.assertIn("text || `Скажите «${currentWakeWord}»`", HTML)
+        self.assertIn("`Скажите «${currentWakeWord}» или нажмите на сферу.`", HTML)
         self.assertNotIn("text || 'Скажите «Пятница»'", HTML)
 
 

@@ -64,12 +64,12 @@
             border-radius: 50%;
             background: #00f0ff;
             box-shadow: 0 0 10px #00f0ff;
-            animation: pulse-dot 2s infinite ease-in-out;
+            animation: pulse-dot 4s infinite ease-in-out;
         }
 
         @keyframes pulse-dot {
-            0%, 100% { opacity: 0.4; transform: scale(0.9); }
-            50% { opacity: 1; transform: scale(1.15); box-shadow: 0 0 14px #00f0ff; }
+            0%, 100% { opacity: 0.65; }
+            50% { opacity: 1; }
         }
 
         .title-text {
@@ -530,10 +530,10 @@
     </div>
 
     <!-- Центральная сфера Джарвиса -->
-    <div class="sphere-container" onclick="triggerWake()" title="Нажмите для активации / перебивания">
+    <div class="sphere-container" onclick="triggerWake()" title="Включить или выключить микрофон, прервать ответ">
         <div class="state-banner">
-            <div class="state-tag" id="stateTag">SYSTEM STANDBY</div>
-            <div class="state-title" id="stateTitle">Скажите «Пятница»</div>
+            <div class="state-tag" id="stateTag">MICROPHONE OFF</div>
+            <div class="state-title" id="stateTitle">Нажмите на сферу и говорите.</div>
         </div>
         <canvas id="sphereCanvas"></canvas>
         <!-- Уголки HUD вокруг сферы -->
@@ -660,6 +660,10 @@
             <input type="checkbox" id="cfgVoiceResponses" checked>
             <label class="form-label" for="cfgVoiceResponses" style="margin:0;cursor:pointer;">Озвучивать ответы голосом</label>
         </div>
+        <div class="form-group" style="display:flex;align-items:center;gap:8px;">
+            <input type="checkbox" id="cfgWakeListening">
+            <label class="form-label" for="cfgWakeListening" style="margin:0;cursor:pointer;">Ждать слово активации (микрофон включён всегда)</label>
+        </div>
 
         <div class="modal-status" id="cfgStatus"></div>
 
@@ -680,11 +684,13 @@
         // ===================================================================
         // СОСТОЯНИЯ АССИСТЕНТА
         // ===================================================================
-        let currentState = 'idle';
+        let currentState = 'muted';
         let historyLoaded = false;
         let userSentMessage = false;
         let closeModalTimer = null;
         let currentWakeWord = 'Пятница';
+        const MUTED_HINT = 'Нажмите на сферу и говорите.';
+        const idleHint = () => `Скажите «${currentWakeWord}» или нажмите на сферу.`;
 
         const stateTag = document.getElementById('stateTag');
         const stateTitle = document.getElementById('stateTitle');
@@ -724,55 +730,61 @@
             });
         }
 
+        // Каждому состоянию — цвет, скорость вращения (рад/с), размах (px) и период «дыхания» (с).
+        // Размах и период подобраны так, чтобы сфера дышала, а не дрожала.
+        const SPHERE_MODES = {
+            idle:      { color: [0, 240, 255],   core: [0, 240, 255],   spin: 0.14, amplitude: 1.5, period: 7.0 },
+            muted:     { color: [70, 150, 175],  core: [70, 150, 175],  spin: 0.09, amplitude: 1.0, period: 8.0 },
+            listening: { color: [56, 255, 255],  core: [100, 255, 255], spin: 0.22, amplitude: 3.0, period: 4.5 },
+            thinking:  { color: [255, 226, 89],  core: [255, 220, 100], spin: 0.36, amplitude: 2.0, period: 5.0 },
+            speaking:  { color: [0, 240, 255],   core: [225, 250, 255], spin: 0.20, amplitude: 3.5, period: 3.6 }
+        };
+        const calmMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+        const view = { color: [0, 240, 255], core: [0, 240, 255], spin: 0.14, amplitude: 1.5, rate: 0.9 };
+        const rgba = (c, a) => `rgba(${c.map(Math.round).join(', ')}, ${a})`;
+
         let rotX = 0;
         let rotY = 0;
         let rotZ = 0;
-        let pulseTime = 0;
+        let breath = 0;
+        let lastFrame = 0;
 
-        function renderSphere() {
+        function renderSphere(now) {
+            // Скорость считаем по времени, а не по кадрам: на мониторе 144 Гц всё двигалось в 2,4 раза быстрее.
+            const dt = Math.min(0.05, Math.max(0, ((now || 0) - lastFrame) / 1000));
+            lastFrame = now || 0;
+
+            // К новому состоянию переходим плавно (примерно за секунду), без скачка размера и цвета.
+            const mode = SPHERE_MODES[currentState] || SPHERE_MODES.idle;
+            const k = 1 - Math.exp(-dt * 3);
+            const mix = (a, b) => a + (b - a) * k;
+            const calm = calmMotion.matches ? 0.3 : 1;
+            view.color = view.color.map((v, n) => mix(v, mode.color[n]));
+            view.core = view.core.map((v, n) => mix(v, mode.core[n]));
+            view.spin = mix(view.spin, mode.spin * calm);
+            view.amplitude = mix(view.amplitude, mode.amplitude * calm);
+            view.rate = mix(view.rate, 2 * Math.PI / mode.period);
+
+            rotY += view.spin * dt;
+            rotX += view.spin * 0.55 * dt;
+            rotZ += view.spin * 0.33 * dt;
+            breath += view.rate * dt;
+
             ctx.clearRect(0, 0, canvas.width, canvas.height);
             const cx = canvas.width / 2;
             const cy = canvas.height / 2 + 12;  // чуть ниже центра, чтобы кольца не задевали статус
 
-            let speedMult = 1.0;
-            let primaryColor = '#00f0ff';
-            let glowColor = 'rgba(0, 240, 255, 0.4)';
-            let coreColor = 'rgba(0, 240, 255, 0.8)';
-
-            if (currentState === 'listening') {
-                speedMult = 2.0;
-                primaryColor = '#38ffff';
-                glowColor = 'rgba(56, 255, 255, 0.7)';
-                coreColor = 'rgba(100, 255, 255, 0.95)';
-            } else if (currentState === 'thinking') {
-                speedMult = 3.2;
-                primaryColor = '#ffe259';
-                glowColor = 'rgba(255, 180, 0, 0.6)';
-                coreColor = 'rgba(255, 220, 100, 0.9)';
-            } else if (currentState === 'speaking') {
-                speedMult = 1.6;
-                primaryColor = '#00f0ff';
-                glowColor = 'rgba(0, 240, 255, 0.8)';
-                coreColor = 'rgba(255, 255, 255, 0.95)';
-            }
-
-            rotY += 0.009 * speedMult;
-            rotX += 0.005 * speedMult;
-            rotZ += 0.003 * speedMult;
-            pulseTime += 0.04 * speedMult;
-
-            const pulse = (currentState === 'speaking' || currentState === 'listening')
-                ? Math.sin(pulseTime * 2.5) * 14 + Math.sin(pulseTime * 5) * 8
-                : Math.sin(pulseTime) * 6;
-
-            const radius = baseRadius + pulse;
+            const primaryColor = rgba(view.color, 1);
+            const glowColor = rgba(view.color, 0.5);
+            const coreColor = rgba(view.core, 0.9);
+            const radius = baseRadius + Math.sin(breath) * view.amplitude;
 
             // Ядро
             const coreGradient = ctx.createRadialGradient(cx, cy, 5, cx, cy, radius * 0.45);
             coreGradient.addColorStop(0, '#ffffff');
             coreGradient.addColorStop(0.3, coreColor);
             coreGradient.addColorStop(0.7, glowColor);
-            coreGradient.addColorStop(1, 'transparent');
+            coreGradient.addColorStop(1, rgba(view.color, 0));
 
             ctx.fillStyle = coreGradient;
             ctx.beginPath();
@@ -832,7 +844,7 @@
             ctx.rotate(angle1);
 
             ctx.beginPath();
-            ctx.ellipse(0, 0, r, r * Math.abs(Math.cos(angle2) * 0.8 + 0.2), 0, 0, Math.PI * 2);
+            ctx.ellipse(0, 0, r, r * (0.65 + 0.35 * Math.cos(angle2)), 0, 0, Math.PI * 2);
             ctx.strokeStyle = color;
             ctx.lineWidth = lineWidth;
             ctx.setLineDash(dashPattern || []);
@@ -844,7 +856,7 @@
             ctx.restore();
         }
 
-        renderSphere();
+        requestAnimationFrame(renderSphere);
 
         // ===================================================================
         // ОБНОВЛЕНИЕ СОСТОЯНИЯ И ДИАЛОГА (ЕДИНАЯ ЛЕНТА ТЕКСТ + ГОЛОС)
@@ -911,10 +923,16 @@
 
             if (state === 'idle') {
                 stateTag.textContent = 'SYSTEM STANDBY';
-                stateTitle.textContent = text || `Скажите «${currentWakeWord}»`;
+                stateTitle.textContent = text || idleHint();
                 stateTitle.style.color = '#ffffff';
                 statusDot.style.background = '#00f0ff';
                 statusDot.style.boxShadow = '0 0 10px #00f0ff';
+            } else if (state === 'muted') {
+                stateTag.textContent = 'MICROPHONE OFF';
+                stateTitle.textContent = text || MUTED_HINT;
+                stateTitle.style.color = '#ffffff';
+                statusDot.style.background = '#4696af';
+                statusDot.style.boxShadow = 'none';
             } else if (state === 'listening') {
                 stateTag.textContent = 'MICROPHONE ACTIVE';
                 stateTitle.textContent = text || 'Слушаю вас...';
@@ -961,11 +979,9 @@
             if (!(window.pywebview && window.pywebview.api && window.pywebview.api.get_settings)) return;
             window.pywebview.api.get_settings().then(data => {
                 if (!data || !data.wake_word) return;
-                const previous = `Скажите «${currentWakeWord}»`;
+                const untouched = [idleHint(), MUTED_HINT].includes(stateTitle.textContent);
                 currentWakeWord = data.wake_word;
-                if (currentState === 'idle' && stateTitle.textContent === previous) {
-                    stateTitle.textContent = `Скажите «${currentWakeWord}»`;
-                }
+                if (untouched) updateAssistantState(data.wake_word_listening ? 'idle' : 'muted');
             }).catch(e => console.log('Settings load:', e));
         }
 
@@ -1020,14 +1036,12 @@
                         }
                         const wake = data.wake_word || 'Пятница';
                         document.getElementById('cfgWake').value = wake;
-                        if (currentState === 'idle') {
-                            stateTitle.textContent = `Скажите «${wake}»`;
-                        }
                         document.getElementById('cfgVoiceProfile').value = data.voice_profile || 'jarvis';
                         const rate = data.speech_rate || 210;
                         document.getElementById('cfgSpeechRate').value = rate;
                         document.getElementById('cfgSpeechRateVal').textContent = rate;
                         document.getElementById('cfgVoiceResponses').checked = data.voice_responses !== false;
+                        document.getElementById('cfgWakeListening').checked = data.wake_word_listening === true;
                         cfgStatus.style.color = '#38ffff';
                         cfgStatus.textContent = 'Готово к редактированию.';
                     }
@@ -1084,6 +1098,7 @@
                 voice_profile: document.getElementById('cfgVoiceProfile').value,
                 speech_rate: parseInt(document.getElementById('cfgSpeechRate').value, 10),
                 voice_responses: document.getElementById('cfgVoiceResponses').checked,
+                wake_word_listening: document.getElementById('cfgWakeListening').checked,
             };
 
             if (window.pywebview && window.pywebview.api) {
@@ -1091,10 +1106,7 @@
                     if (res && res.success) {
                         cfgStatus.style.color = '#00ffaa';
                         cfgStatus.textContent = '✓ Настройки успешно сохранены!';
-                        if (currentState === 'idle') {
-                            currentWakeWord = wakeWord;
-                            stateTitle.textContent = `Скажите «${wakeWord}»`;
-                        }
+                        currentWakeWord = wakeWord;  // подсказку под сферой обновляет Python
                         if (closeModalTimer) clearTimeout(closeModalTimer);
                         closeModalTimer = setTimeout(() => { closeSettingsModal(); }, 1200);
                     } else {

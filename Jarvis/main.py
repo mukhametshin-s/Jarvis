@@ -1,4 +1,3 @@
-import re
 import time
 import traceback
 
@@ -13,40 +12,13 @@ from assistant.speech import (
     shutdown_sound
 )
 from assistant.brain import no_answer_message, route_command
+from assistant.voice_control import control_action
 from assistant.commands import (
     get_help_for_topic,
     shutdown_windows,
     restart_windows
 )
 
-
-EXIT_WORDS = [
-    "выключись",
-    "заверши работу",
-    "выход из программы",
-    "закройся"
-]
-
-SLEEP_WORDS = [
-    "отбой",
-    "пока",
-    "до свидания",
-    "хватит",
-    "спасибо пока",
-    "спи",
-    "усни",
-    "заверши диалог"
-]
-
-INTERRUPT_WORDS = [
-    "стоп",
-    "стой",
-    "замолчи",
-    "молчи",
-    "тихо",
-    "хватит говорить",
-    "погоди"
-]
 
 DEFAULT_ACTIVE_TIMEOUT = 30
 
@@ -61,179 +33,122 @@ def get_active_timeout():
     return value
 
 
-def _normalize_phrase(text: str) -> str:
-    cleaned = re.sub(r"[.,!?;:—\-]+", " ", str(text or "").lower())
-    return " ".join(cleaned.split())
+def wait_for_activation(muted=False):
+    """Возвращает команду или "" (просто активация). None — слово активации не прозвучало.
+
+    Без разрешения слушать в фоне микрофон включается только по Enter.
+    """
+    if muted or not load_settings().get("wake_word_listening", False):
+        input("🔇 Микрофон выключен. Нажмите Enter и говорите... ")
+        return ""
+    text = listen(timeout=None)
+    return wake_command(text) if text else None
+
+
+def confirm(question, action, message, failure):
+    speak(question, block=True)
+    if not is_yes(listen(timeout=10)):
+        speak("Отмена.", block=True)
+        return
+    shutdown_sound()
+    speak(message, block=True)
+    if action():
+        raise SystemExit
+    error_sound()
+    speak(failure, block=True)
+
+
+def run_command(command):
+    """Выполняет одну команду. Ответ озвучивается до конца: микрофон в это время закрыт."""
+    print("📋 Обработка запроса:", command)
+    response = route_command(command)
+    if response == "__HELP_TOPICS__":
+        speak("На какую тему вы бы хотели посмотреть команды?", block=True)
+        topic = listen(timeout=10)
+        if topic:
+            speak(get_help_for_topic(topic), block=True)
+    elif response == "__CONFIRM_SHUTDOWN__":
+        confirm("Вы уверены, что хотите выключить компьютер?", shutdown_windows,
+                "Выключаю компьютер.", "Не удалось выключить компьютер.")
+    elif response == "__CONFIRM_RESTART__":
+        confirm("Вы уверены, что хотите перезагрузить компьютер?", restart_windows,
+                "Перезагружаю компьютер.", "Не удалось перезагрузить компьютер.")
+    elif response:
+        beep()
+        speak(response, block=True)
+    else:
+        error_sound()
+        speak(no_answer_message(), block=True)
+
+
+def listen_for_command():
+    """Ждёт одну команду до active_timeout; шум и ошибки распознавания не прерывают ожидание."""
+    budget = get_active_timeout()
+    deadline = time.monotonic() + budget
+    remaining = budget
+    while True:
+        print(f"🟢 Слушаю команду (до {round(remaining)} сек)...")
+        command = listen(timeout=remaining)
+        if command:
+            return command
+        status = last_listen_status()
+        if status not in ("unrecognized", "error") or time.monotonic() >= deadline:
+            return ""
+        if status == "error":
+            time.sleep(0.1)
+        remaining = max(1.0, deadline - time.monotonic())
 
 
 def main():
+    muted = False
     try:
         print("=" * 60)
         print("🟢 Ассистент «Пятница» запущен и готов к работе.")
         print("Провайдер ИИ:", load_settings()["ai_provider"])
-        print(f"💤 Жду активации: скажите «{wake_word()}»...")
+        if load_settings().get("wake_word_listening", False):
+            print(f"💤 Жду активации: скажите «{wake_word()}»...")
 
         while True:
             try:
-                text = listen(timeout=None)
+                command = wait_for_activation(muted)
+                if command is None:
+                    continue
+                muted = False
+                if not command:
+                    activation_sound()
+                    command = listen_for_command()
+                    if command and wake_command(command) == "":  # сказали только «Пятница»
+                        command = listen_for_command()
+                if not command:
+                    if last_listen_status() != "aborted":
+                        beep()
+                        speak("Возвращаюсь в режим ожидания.", block=True)
+                    continue
+
+                action = control_action(command)
+                if action == "exit":
+                    stop_speaking()
+                    shutdown_sound()
+                    speak("Хорошо, завершаю работу.", block=True)
+                    raise SystemExit
+                if action == "sleep":
+                    speak("Поняла, до связи.", block=True)
+                    continue
+                if action == "stop":
+                    stop_speaking()
+                    muted = True
+                    continue
+
+                stripped = wake_command(command)
+                run_command(command if not stripped else stripped)
+            except (KeyboardInterrupt, SystemExit, EOFError):
+                raise
             except Exception:
                 traceback.print_exc()
+                error_sound()
                 time.sleep(0.5)
-                continue
 
-            if not text:
-                continue
-
-            cleaned_text = wake_command(text)
-            if cleaned_text is not None:
-                activation_sound()
-                if cleaned_text:
-                    command = cleaned_text
-                else:
-                    speak("Слушаю.", block=False)
-                    command = None
-
-                # Цикл активного непрерывного диалога (шум и ошибки STT не усыпляют ассистента до дедлайна)
-                timeout_budget = get_active_timeout()
-                deadline = time.monotonic() + timeout_budget
-                fresh_wait = True
-                while True:
-                    try:
-                        if not command:
-                            remaining = timeout_budget if fresh_wait else max(1.0, deadline - time.monotonic())
-                            fresh_wait = False
-                            print(f"🟢 Диалог активен (жду реплику {round(remaining)} сек)...")
-                            command = listen(timeout=remaining)
-
-                        if not command:
-                            status = last_listen_status()
-                            if status == "aborted":
-                                break
-                            if status in ("unrecognized", "error") and time.monotonic() < deadline:
-                                if status == "error":
-                                    time.sleep(0.1)
-                                continue
-                            # Если пользователь молчит дольше таймаута — уходим в режим сна
-                            stop_speaking()
-                            beep()
-                            print("💤 Диалог завершен по таймауту. Перехожу в режим ожидания.")
-                            speak("Возвращаюсь в режим ожидания.", block=True)
-                            print(f"\n💤 Жду слово «{wake_word()}»...")
-                            break
-
-                        normalized = _normalize_phrase(command)
-
-                        # Если пользователь хочет полностью завершить приложение
-                        if normalized in EXIT_WORDS:
-                            stop_speaking()
-                            shutdown_sound()
-                            speak("Хорошо, завершаю работу.", block=True)
-                            raise SystemExit
-
-                        # Если пользователь хочет отправить ассистента в сон
-                        if normalized in SLEEP_WORDS:
-                            stop_speaking()
-                            speak("Поняла, до связи.", block=True)
-                            print(f"\n💤 Жду слово «{wake_word()}»...")
-                            break
-
-                        # Если пользователь сказал просто прервать речь ("Стоп", "Замолчи", "Тихо")
-                        if normalized in INTERRUPT_WORDS:
-                            stop_speaking()
-                            print("⏹️ Речь прервана по просьбе пользователя.")
-                            command = None
-                            timeout_budget = get_active_timeout()
-                            deadline = time.monotonic() + timeout_budget
-                            fresh_wait = True
-                            continue
-
-                        stripped = wake_command(command)
-                        if stripped is not None:
-                            command = stripped
-
-                        if not command:
-                            speak("Да, я слушаю.", block=False)
-                            timeout_budget = get_active_timeout()
-                            deadline = time.monotonic() + timeout_budget
-                            fresh_wait = True
-                            continue
-
-                        print("📋 Обработка запроса:", command)
-
-                        command_response = route_command(command)
-
-                        if command_response == "__HELP_TOPICS__":
-                            speak("На какую тему вы бы хотели посмотреть команды?", block=False)
-                            topic = listen(timeout=10)
-                            if topic:
-                                help_response = get_help_for_topic(topic)
-                                speak(help_response, block=False)
-                            command = None
-                            timeout_budget = get_active_timeout()
-                            deadline = time.monotonic() + timeout_budget
-                            fresh_wait = True
-                            continue
-
-                        if command_response == "__CONFIRM_SHUTDOWN__":
-                            speak("Вы уверены, что хотите выключить компьютер?", block=True)
-                            confirmation = listen(timeout=10)
-                            if is_yes(confirmation):
-                                shutdown_sound()
-                                speak("Выключаю компьютер.", block=True)
-                                if shutdown_windows():
-                                    raise SystemExit
-                                error_sound()
-                                speak("Не удалось выключить компьютер.", block=False)
-                            else:
-                                speak("Отмена.", block=False)
-                            command = None
-                            timeout_budget = get_active_timeout()
-                            deadline = time.monotonic() + timeout_budget
-                            fresh_wait = True
-                            continue
-
-                        if command_response == "__CONFIRM_RESTART__":
-                            speak("Вы уверены, что хотите перезагрузить компьютер?", block=True)
-                            confirmation = listen(timeout=10)
-                            if is_yes(confirmation):
-                                shutdown_sound()
-                                speak("Перезагружаю компьютер.", block=True)
-                                if restart_windows():
-                                    raise SystemExit
-                                error_sound()
-                                speak("Не удалось перезагрузить компьютер.", block=False)
-                            else:
-                                speak("Отмена.", block=False)
-                            command = None
-                            timeout_budget = get_active_timeout()
-                            deadline = time.monotonic() + timeout_budget
-                            fresh_wait = True
-                            continue
-
-                        if command_response:
-                            beep()
-                            speak(command_response, block=False)
-                            command = None
-                            timeout_budget = get_active_timeout()
-                            deadline = time.monotonic() + timeout_budget
-                            fresh_wait = True
-                            continue
-
-                        error_sound()
-                        speak(no_answer_message(), block=False)
-                        command = None
-                        timeout_budget = get_active_timeout()
-                        deadline = time.monotonic() + timeout_budget
-                        fresh_wait = True
-                    except (KeyboardInterrupt, SystemExit):
-                        raise
-                    except Exception:
-                        traceback.print_exc()
-                        error_sound()
-                        command = None
-                        time.sleep(0.5)
-
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, EOFError):
         stop_speaking()
         print("\n🛑 Ассистент остановлен с клавиатуры.")
 

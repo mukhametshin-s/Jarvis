@@ -18,6 +18,13 @@ def _clean_tts_text(text: str) -> str:
 OPENROUTER_TIMEOUT = 30.0
 OLLAMA_TIMEOUT = 180.0  # первый запрос 8B-модели грузит её в память
 CLIENT_MAX_RETRIES = 1
+# С 0.7 модели на 3–8 млрд параметров «фантазировали» в фактах; ассистенту нужна точность, а не разнообразие.
+TEMPERATURE = 0.3
+KNOWLEDGE_TEMPERATURE = 0.1
+# У Ollama контекст по умолчанию 4096 токенов, и больше половины занимает описание инструментов.
+# Длинная история вытесняла из него указания, поэтому локальной модели отдаём только последние реплики.
+LOCAL_HISTORY_MESSAGES = 6
+KNOWLEDGE_HISTORY_MESSAGES = 4
 OLLAMA_MAX_TOKENS = 1024  # с запасом: думающим моделям 300 токенов не хватало даже на начало ответа
 
 SYSTEM_PROMPT = """Ты — Пятница (Friday), персональный голосовой ассистент пользователя на компьютере Windows.
@@ -25,11 +32,17 @@ SYSTEM_PROMPT = """Ты — Пятница (Friday), персональный г
 Характер: умная, тактичная, лаконичная, слегка ироничная помощница (как Пятница Тони Старка).
 
 ВАЖНЫЕ ПРАВИЛА:
-1. Твои ответы произносятся вслух голосовым движком (TTS). Отвечай максимально кратко, живо и естественно (1-2 предложения).
+1. Твои ответы произносятся вслух голосовым движком (TTS). Отвечай на русском языке, кратко, живо и естественно (1-2 предложения, для объяснений до 4).
 2. НЕ используй markdown-разметку (*, #, `, _), смайлики и списки — только чистый текст для озвучивания.
 3. Если запрос пользователя подразумевает действие на компьютере (открыть программу или сайт, закрыть, найти файл, найти в интернете, погода, убавить звук, скриншот, таймер, статус ПК и т.д.) — ОБЯЗАТЕЛЬНО вызывай соответствующий инструмент (tool).
 4. На общие вопросы (наука, история, факты, советы, «как сделать», перевод, беседа) отвечай сама, своими знаниями. НЕ открывай для них поиск в браузере: пользователь ждёт ответ, а не вкладку.
 5. НИКОГДА не утверждай, что действие выполнено (открыла, запустила, нашла, закрыла, поставила, изменила звук и т.д.), если в этом же запросе НЕ был вызван инструмент и НЕ получено подтверждение успеха. Если инструмент вернул ошибку или не подходит — честно скажи об этом.
+6. Сообщай только достоверные факты. Не придумывай термины, причины и числа. Если точно не знаешь — так и скажи.
+"""
+
+# Для вопросов на знания: без инструментов и роли, иначе небольшие модели отвлекаются на них и путают факты.
+KNOWLEDGE_PROMPT = """Ты — голосовой ассистент. Ответь на вопрос пользователя на русском языке: 2–4 простых предложения, без списков, разметки и смайликов, потому что ответ читают вслух.
+Сообщай только общепринятые, проверенные факты. Сначала назови главную причину или суть её обычным названием, затем коротко объясни. Не придумывай терминов, процессов и чисел. Если точно не знаешь ответа — прямо скажи об этом.
 """
 
 _ACTION_REQUEST_RE = re.compile(
@@ -100,6 +113,28 @@ def is_knowledge_question(text: str) -> bool:
     return bool(_KNOWLEDGE_RE.match(lowered)) and not _NEEDS_TOOL_RE.search(lowered)
 
 
+_OTHER_LANGUAGE_RE = re.compile(r"перевод|перевед|язык|иероглиф|по-[а-я]+ски|английск|китайск|японск|корейск|латин", re.IGNORECASE)
+_CJK_RE = re.compile(r"[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]")
+
+
+def is_unreadable_answer(question: str, answer: str) -> bool:
+    """Ответ не на русском или с битыми символами: локальные модели (Qwen) иногда сбиваются на китайский."""
+    if _OTHER_LANGUAGE_RE.search(question or ""):
+        return False
+    if "\ufffd" in answer or _CJK_RE.search(answer):
+        return True
+    letters = [ch for ch in answer.lower() if ch.isalpha()]
+    russian = sum("а" <= ch <= "я" or ch == "ё" for ch in letters)
+    asked_in_russian = re.search("[а-яё]", (question or "").lower())
+    return bool(asked_in_russian) and len(letters) > 40 and russian < len(letters) / 2
+
+
+def _same_question(a: str, b: str) -> bool:
+    def key(text):
+        return re.sub(r"[^a-zа-я0-9]+", " ", str(text or "").lower().replace("ё", "е")).strip()
+    return key(a) == key(b)
+
+
 class UniversalAIBrain:
     """Универсальный мозг ассистента с поддержкой Gemini, OpenRouter и Ollama."""
 
@@ -111,18 +146,35 @@ class UniversalAIBrain:
         now = datetime.now().strftime("%d.%m.%Y, %H:%M")
         return f"{SYSTEM_PROMPT}Сейчас {now}.\n" + memory_manager.get_system_prompt_context()
 
-    def _build_openai_messages(self, user_text: str) -> list:
-        """Собирает системный промпт с долгосрочной памятью + скользящую краткосрочную историю."""
-        messages = [{"role": "system", "content": self._get_system_prompt()}]
-        recent_history = memory_manager.get_short_term_history()
-        for turn in recent_history[-(self.max_history * 2):]:
-            r = turn.get("role")
-            c = turn.get("content")
-            if r in ["user", "assistant"] and c:
-                messages.append({"role": r, "content": c})
+    def _recent_history(self, user_text: str, limit: int) -> list:
+        """Последние реплики диалога без прошлых ответов на этот же вопрос.
 
-        messages.append({"role": "user", "content": user_text})
-        return messages
+        Иначе модель повторяет свою старую ошибку: она видит её в истории и считает верной.
+        """
+        history = [{"role": turn["role"], "content": turn["content"]}
+                   for turn in memory_manager.get_short_term_history()
+                   if turn.get("role") in ("user", "assistant") and turn.get("content")]
+        result = []
+        skip_answer = False
+        for turn in history:
+            if turn["role"] == "user":
+                skip_answer = _same_question(turn["content"], user_text)
+            if not skip_answer:
+                result.append(turn)
+        result = result[-limit:]
+        if result and result[0]["role"] == "assistant":
+            result = result[1:]  # ответ без вопроса только сбивает модель
+        return result
+
+    def _build_openai_messages(self, user_text: str, history_limit: int = None) -> list:
+        """Собирает системный промпт с долгосрочной памятью + скользящую краткосрочную историю."""
+        limit = history_limit or self.max_history * 2
+        if is_knowledge_question(user_text):
+            prompt, limit = KNOWLEDGE_PROMPT, min(limit, KNOWLEDGE_HISTORY_MESSAGES)
+        else:
+            prompt = self._get_system_prompt()
+        return [{"role": "system", "content": prompt}, *self._recent_history(user_text, limit),
+                {"role": "user", "content": user_text}]
 
     def _execute_openai_tool_calls(self, tool_calls):
         results = []
@@ -140,17 +192,19 @@ class UniversalAIBrain:
         return results
 
     def _process_openai_compatible(self, client, model: str, user_text: str, max_tokens: int, save_history: bool,
-                                   no_think: bool = False, create=None):
+                                   no_think: bool = False, create=None, history_limit: int = None):
         create = create or client.chat.completions.create
-        messages = self._build_openai_messages(user_text)
+        messages = self._build_openai_messages(user_text, history_limit)
         if no_think:
             # Qwen3: отключаем длинные рассуждения, иначе они съедают лимит токенов.
             messages[0]["content"] += "\n/no_think"
-        tools = {} if is_knowledge_question(user_text) else {"tools": OPENAI_TOOLS_SCHEMA, "tool_choice": "auto"}
+        knowledge = is_knowledge_question(user_text)
+        temperature = KNOWLEDGE_TEMPERATURE if knowledge else TEMPERATURE
+        tools = {} if knowledge else {"tools": OPENAI_TOOLS_SCHEMA, "tool_choice": "auto"}
         resp = create(
             model=model,
             messages=messages,
-            temperature=0.7,
+            temperature=temperature,
             max_tokens=max_tokens,
             **tools,
         )
@@ -173,6 +227,7 @@ class UniversalAIBrain:
                 followup = create(
                     model=model,
                     messages=messages,
+                    temperature=temperature,
                     max_tokens=max_tokens,
                 )
                 followup_choices = getattr(followup, "choices", None) or []
@@ -187,6 +242,17 @@ class UniversalAIBrain:
         from assistant.ollama_manager import strip_thinking
         final_text = strip_thinking(final_text)
         clean_text = _clean_tts_text(final_text)
+
+        if not tool_results and is_unreadable_answer(user_text, clean_text):
+            print(f"⚠️ Модель {model} ответила не по-русски, спрашиваю ещё раз: {clean_text[:200]}")
+            messages.append({"role": "user", "content": f"Ответь только на русском языке: {user_text}"})
+            retry = create(model=model, messages=messages, temperature=0, max_tokens=max_tokens)
+            retry_choices = getattr(retry, "choices", None) or []
+            clean_text = _clean_tts_text(strip_thinking(
+                (retry_choices[0].message.content or "") if retry_choices else ""))
+            if is_unreadable_answer(user_text, clean_text):
+                self.last_error = f"Модель {model} ответила неразборчиво. Выберите в настройках другую."
+                return None
 
         if tool_results:
             failed = [tr["content"] for tr in tool_results if tool_result_failed(tr["content"])]
@@ -281,6 +347,7 @@ class UniversalAIBrain:
                 client_entered = True
                 return self._process_openai_compatible(client, model, user_text, max_tokens=OLLAMA_MAX_TOKENS,
                                                        save_history=save_history,
+                                                       history_limit=LOCAL_HISTORY_MESSAGES,
                                                        no_think=ollama_manager.is_qwen3(model),
                                                        create=partial(ollama_manager.create_chat, client))
         except Exception as e:
@@ -298,6 +365,11 @@ class UniversalAIBrain:
                 except Exception:
                     pass
 
+    @staticmethod
+    def _has_key(name: str, settings: dict) -> bool:
+        return bool(str(settings.get(f"{name}_api_key") or "").strip()
+                    or os.environ.get(f"{name.upper()}_API_KEY", "").strip())
+
     def process(self, user_text: str, save_history: bool = True) -> str:
         """Главная точка входа обработки запроса с поддержкой авто-выбора и fallback."""
         self.last_error = ""
@@ -309,7 +381,11 @@ class UniversalAIBrain:
             "openrouter": self._process_with_openrouter,
             "ollama": self._process_with_ollama,
         }
-        for name in (providers if provider == "auto" else [provider]):
+        order = list(providers) if provider == "auto" else [provider]
+        if provider == "ollama":
+            # Локальная модель не ответила или ответила неразборчиво — спрашиваем сервисы, для которых есть ключ.
+            order += [name for name in ("gemini", "openrouter") if self._has_key(name, settings)]
+        for name in order:
             if name not in providers or (name == "gemini" and not settings.get("gemini_enabled", True)):
                 continue
             try:

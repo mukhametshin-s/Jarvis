@@ -63,6 +63,7 @@ class SleepAndTimeoutFixes(unittest.TestCase):
                 return clock[0]
 
             with patch.object(app, 'get_active_timeout', return_value=10), \
+                    patch.object(app, 'wake_listening', return_value=True), \
                     patch.object(app, 'listen', side_effect=next_listen) as mocked_listen, \
                     patch.object(app, 'last_listen_status', side_effect=current_status), \
                     patch.object(app.time, 'monotonic', side_effect=fake_monotonic), \
@@ -89,6 +90,7 @@ class SleepAndTimeoutFixes(unittest.TestCase):
                 return 'aborted'
 
             with patch.object(app, 'get_active_timeout', return_value=10), \
+                    patch.object(app, 'wake_listening', return_value=True), \
                     patch.object(app, 'listen', side_effect=['пятница', '']), \
                     patch.object(app, 'last_listen_status', side_effect=aborted_status), \
                     patch.object(app, 'wake_command', return_value=''), \

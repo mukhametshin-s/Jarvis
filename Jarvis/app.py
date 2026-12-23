@@ -13,7 +13,6 @@ for _stream in (sys.stdout, sys.stderr):
 import json
 import os
 import queue
-import re
 import datetime
 import threading
 import time
@@ -35,6 +34,7 @@ from assistant.speech import (
     shutdown_sound
 )
 from assistant.brain import no_answer_message, route_command
+from assistant.voice_control import control_action
 from assistant.commands import (
     get_help_topics_text,
     get_help_for_topic,
@@ -65,15 +65,13 @@ window_visible = True
 SECRET_MASK = "••••••••"
 _SECRET_KEYS = ("gemini_api_key", "openrouter_api_key")
 
-EXIT_WORDS = ["выключись", "заверши работу", "выход из программы", "закройся"]
-SLEEP_WORDS = ["отбой", "пока", "до свидания", "хватит", "спасибо пока", "спи", "усни"]
-INTERRUPT_WORDS = ["стоп", "стой", "замолчи", "молчи", "тихо", "погоди"]
 DEFAULT_ACTIVE_TIMEOUT = 30
+MUTED_TEXT = "Не слушаю. Включить — нажмите на сферу."
 
-
-def _normalize_phrase(text: str) -> str:
-    cleaned = re.sub(r"[.,!?;:—\-]+", " ", str(text or "").lower())
-    return " ".join(cleaned.split())
+# «Остановись»: микрофон не включается, пока пользователь сам не активирует ассистента.
+mic_muted = False
+dialog_active = False  # идёт голосовой диалог: микрофон ждёт команду или ответ на вопрос
+stop_dialog = threading.Event()
 
 
 def get_active_timeout():
@@ -87,12 +85,46 @@ def get_active_timeout():
     return value
 
 
-def return_to_idle(message="Ожидаю команду..."):
+def wake_listening() -> bool:
+    """Слушаем ли микрофон в фоне в ожидании слова активации (по умолчанию нет)."""
+    return not mic_muted and bool(load_settings().get("wake_word_listening", False))
+
+
+def return_to_idle(message=""):
     """Сфера возвращается в режим ожидания, даже если после сбоя что-то ещё не работает."""
     try:
-        update_ui_state("idle", message)
+        if wake_listening():
+            update_ui_state("idle", message or f"Скажите «{wake_word()}» или нажмите на сферу.")
+        else:
+            update_ui_state("muted", message or "Нажмите на сферу и говорите.")
     except Exception:
         pass
+
+
+def stop_listening():
+    """Прекращает текущее прослушивание, даже если диалог только начинается и микрофон ещё не открыт."""
+    stop_dialog.set()
+    try:
+        from assistant.listener import abort_listening
+        abort_listening()
+    except Exception:
+        pass
+
+
+def mute_microphone():
+    """«Остановись»: речь, диалог и ожидание слова активации прекращаются до явного включения."""
+    global mic_muted, pending_action
+    mic_muted = True
+    pending_action = None
+    while not command_queue.empty():
+        try:
+            command_queue.get_nowait()
+        except queue.Empty:
+            break
+    stop_speaking()
+    stop_listening()
+    print("🔇 Микрофон выключен по просьбе пользователя.")
+    return_to_idle(MUTED_TEXT)
 
 
 def shutdown_app():
@@ -187,32 +219,27 @@ class JarvisJsApi:
     def stop_speech(self):
         print("⏹️ Речь прервана кнопкой СТОП в UI.")
         stop_speaking()
-        try:
-            from assistant.listener import abort_listening
-            abort_listening()
-        except Exception:
-            pass
-        update_ui_state("idle", "Речь прервана.")
+        stop_listening()
+        return_to_idle("Остановлено. Нажмите на сферу и говорите.")
 
     def on_sphere_clicked(self):
-        """Клик по сфере: если говорила — прерывает, если спала — активирует."""
+        """Клик по сфере: говорит — прерывает, слушает — выключает микрофон, ждёт — включает."""
+        global mic_muted
         if is_speaking():
             print("⏹️ Прерывание по клику на сферу.")
             stop_speaking()
-            try:
-                from assistant.listener import abort_listening
-                abort_listening()
-            except Exception:
-                pass
-            update_ui_state("idle", "Речь прервана.")
+            stop_listening()
+            return_to_idle("Речь прервана.")
+        elif dialog_active and not command_lock.locked():
+            print("🔇 Микрофон выключен по клику на сферу.")
+            stop_listening()
+            return_to_idle()
         else:
             print("⚡ Активация по клику на сферу.")
-            try:
-                from assistant.listener import abort_listening
-                abort_listening()
-            except Exception:
-                pass
-            command_queue.put("__FORCE_WAKE__")
+            mic_muted = False
+            stop_listening()  # освобождаем микрофон, если он ждёт слово активации
+            if command_queue.empty():
+                command_queue.put("__FORCE_WAKE__")
 
     def send_text(self, text: str):
         """Отправка текстовой команды из поля ввода с немедленным исполнением."""
@@ -221,33 +248,29 @@ class JarvisJsApi:
             return
         print(f"⌨️ Введена команда текстом: {text}")
         stop_speaking()
-        try:
-            from assistant.listener import abort_listening
-            abort_listening()
-        except Exception:
-            pass
+        stop_listening()
 
         # Немедленный запуск обработки текста в фоновом потоке
         threading.Thread(target=self._execute_text_command, args=(text,), daemon=True).start()
 
     def _execute_text_command(self, text: str):
         try:
-            normalized = _normalize_phrase(text)
-            if normalized in EXIT_WORDS:
+            action = control_action(text)
+            if action == "exit":
                 stop_speaking()
                 shutdown_sound()
                 update_ui_state("idle", "Завершаю работу.")
                 speak("Хорошо, завершаю работу.", block=True)
                 shutdown_app()
                 return
-            if normalized in SLEEP_WORDS:
+            if action == "sleep":
                 stop_speaking()
-                update_ui_state("idle", "Поняла, до связи.")
+                update_ui_state("speaking", "Поняла, до связи.")
                 speak("Поняла, до связи.", block=True)
+                return_to_idle()
                 return
-            if normalized in INTERRUPT_WORDS:
-                stop_speaking()
-                return_to_idle("Речь прервана.")
+            if action == "stop":
+                mute_microphone()
                 return
             with command_lock:
                 process_command(text, is_voice=False)
@@ -279,6 +302,7 @@ class JarvisJsApi:
             "speech_rate": settings.get("speech_rate", 210),
             "voice_profile": settings.get("voice_profile", "jarvis"),
             "voice_responses": settings.get("voice_responses", True),
+            "wake_word_listening": settings.get("wake_word_listening", False),
             "wake_word": settings.get("wake_word", "Пятница"),
         }
 
@@ -330,6 +354,9 @@ class JarvisJsApi:
         except Exception:
             pass
 
+        if not (dialog_active or is_speaking() or command_lock.locked()):
+            return_to_idle()  # подсказка зависит от слова активации и фонового прослушивания
+
         print("💾 Настройки успешно сохранены из GUI.")
         return {"success": True, "message": "Настройки успешно сохранены!"}
 
@@ -351,14 +378,19 @@ def voice_loop():
             _voice_session()
         except Exception:
             traceback.print_exc()
-            return_to_idle("Произошла ошибка. Ожидаю команду...")
+            return_to_idle("Произошла ошибка. Повторите команду.")
             time.sleep(1.0)  # без паузы постоянная ошибка забила бы журнал
 
 
 def _voice_session():
-    """Распознавание речи и диалог (до выхода из программы или до первого сбоя)."""
+    """Ждёт активации и ведёт голосовой диалог (до выхода из программы или до первого сбоя).
+
+    Микрофон открыт только после активации — на одну команду. Пока её нет, поток спит на очереди;
+    фоновое ожидание слова активации работает, только если его включили в настройках.
+    """
+    global dialog_active
     time.sleep(1.0)  # Даем окну загрузиться
-    update_ui_state("idle", f"Система готова к работе. Скажите «{wake_word()}».")
+    return_to_idle()
 
     while is_running:
         # Если сейчас обрабатывается команда или ассистент говорит — не мешаем
@@ -366,103 +398,102 @@ def _voice_session():
             time.sleep(0.15)
             continue
 
-        trigger = False
-        try:
-            queued = command_queue.get_nowait()
-            if queued == "__FORCE_WAKE__":
-                trigger = True
-        except queue.Empty:
-            pass
-
-        # Слушаем микрофон в ожидании слова «Пятница»
+        background = wake_listening()
         first_command = None
-        if not trigger:
-            update_ui_state("idle")
+        try:
+            command_queue.get(block=not background, timeout=0.5)
+        except queue.Empty:
+            if not background:
+                continue
             text = listen(timeout=1.0)
-            if not text:
+            first_command = wake_command(text) if text else None
+            if first_command is None or mic_muted:
                 continue
 
-            first_command = wake_command(text)
-            if first_command is None:
-                continue
+        stop_dialog.clear()
+        dialog_active = True
+        try:
+            if _voice_dialog(first_command) == "exit":
+                return
+        finally:
+            dialog_active = False
 
-        # Пятница активирована голосом!
-        print("\n⚡ Сфера Джарвиса активирована!")
+
+def _voice_dialog(first_command=None):
+    """Одна команда после активации. Микрофон остаётся включён, только если ассистент сам задал вопрос.
+
+    Возвращает "exit", если попросили закрыть программу.
+    """
+    print("\n⚡ Сфера Джарвиса активирована!")
+    update_ui_state("listening", "Слушаю вас...")
+    if not first_command:
         activation_sound()
-        update_ui_state("listening", "Слушаю вас...")
-        if not first_command:
-            speak("Слушаю.", block=True)
 
-        # Режим непрерывного активного диалога (с дедлайном: шум и нераспознанная речь не усыпляют ассистента)
+    # Шум и нераспознанная речь не завершают ожидание раньше срока
+    timeout_budget = get_active_timeout()
+    deadline = time.monotonic() + timeout_budget
+    fresh_wait = True
+    command = first_command
+    while is_running and not command_lock.locked() and not stop_dialog.is_set():
+        if not command:
+            remaining = timeout_budget if fresh_wait else max(1.0, deadline - time.monotonic())
+            fresh_wait = False
+            command = listen(timeout=remaining)
+            if command_lock.locked() or stop_dialog.is_set():
+                return  # экран уже обновил тот, кто прервал диалог
+
+        if not command:
+            status = last_listen_status()
+            if status == "aborted":
+                return
+            if status in ("unrecognized", "error") and time.monotonic() < deadline:
+                if status == "error":
+                    time.sleep(0.1)
+                else:
+                    update_ui_state("listening", "Не расслышала, повторите...")
+                continue
+            # Команды так и не было — выключаем микрофон
+            stop_speaking()
+            beep()
+            return_to_idle()
+            speak("Возвращаюсь в режим ожидания.", block=True)
+            return
+
+        action = control_action(command)
+        if action == "exit":
+            stop_speaking()
+            shutdown_sound()
+            update_ui_state("idle", "Завершаю работу.")
+            speak("Хорошо, завершаю работу.", block=True)
+            shutdown_app()
+            return "exit"
+        if action == "sleep":
+            stop_speaking()
+            update_ui_state("speaking", "Поняла, до связи.")
+            speak("Поняла, до связи.", block=True)
+            return_to_idle()
+            return
+        if action == "stop":
+            mute_microphone()
+            return
+
+        if wake_command(command) == "":  # сказали только «Пятница» — ждём саму команду
+            command = None
+            deadline = time.monotonic() + timeout_budget
+            fresh_wait = True
+            continue
+
+        with command_lock:
+            process_command(command, is_voice=True)
+        command = None
+        if not pending_action:
+            return_to_idle()
+            return
+        # Ассистент задал вопрос («Вы уверены?») — ждём ответ без повторной активации.
+        update_ui_state("listening", "Жду ответ...")
         timeout_budget = get_active_timeout()
         deadline = time.monotonic() + timeout_budget
         fresh_wait = True
-        while is_running:
-            if command_lock.locked():
-                break
-
-            update_ui_state("listening", "Ожидаю голосовую команду...")
-            if first_command:
-                command = first_command
-                first_command = None
-            else:
-                remaining = timeout_budget if fresh_wait else max(1.0, deadline - time.monotonic())
-                fresh_wait = False
-                command = listen(timeout=remaining)
-
-            if command_lock.locked():
-                break
-
-            if not command:
-                status = last_listen_status()
-                if status == "aborted":
-                    break
-                if status in ("unrecognized", "error") and time.monotonic() < deadline:
-                    if status == "error":
-                        time.sleep(0.1)
-                    else:
-                        update_ui_state("listening", "Не расслышала, повторите...")
-                    continue
-                # Время активности вышло — возврат в спящий режим
-                stop_speaking()
-                beep()
-                update_ui_state("idle", "Возвращаюсь в режим ожидания.")
-                speak("Возвращаюсь в режим ожидания.", block=True)
-                break
-
-            normalized = _normalize_phrase(command)
-
-            # Завершение работы
-            if normalized in EXIT_WORDS:
-                stop_speaking()
-                shutdown_sound()
-                update_ui_state("idle", "Завершаю работу.")
-                speak("Хорошо, завершаю работу.", block=True)
-                shutdown_app()
-                return
-
-            # Уход в сон
-            if normalized in SLEEP_WORDS:
-                stop_speaking()
-                update_ui_state("idle", "Поняла, до связи.")
-                speak("Поняла, до связи.", block=True)
-                break
-
-            # Прерывание речи
-            if normalized in INTERRUPT_WORDS:
-                stop_speaking()
-                update_ui_state("listening", "Молчу. Жду следующую команду.")
-                timeout_budget = get_active_timeout()
-                deadline = time.monotonic() + timeout_budget
-                fresh_wait = True
-                continue
-
-            # Обрабатываем команду с блокировкой
-            with command_lock:
-                process_command(command, is_voice=True)
-            timeout_budget = get_active_timeout()
-            deadline = time.monotonic() + timeout_budget
-            fresh_wait = True
 
 
 def _create_tray_image():
@@ -506,7 +537,7 @@ def _start_tray_icon(api: JarvisJsApi):
 
         menu = pystray.Menu(
             pystray.MenuItem("Показать / скрыть", toggle_window, default=True),
-            pystray.MenuItem("Активировать", activate_assistant),
+            pystray.MenuItem("Слушать / не слушать", activate_assistant),
             pystray.MenuItem("Выход", quit_app),
         )
         tray_icon = pystray.Icon("FridayAssistant", _create_tray_image(), "F.R.I.D.A.Y.", menu)
@@ -540,7 +571,7 @@ def _process_command(command: str, is_voice: bool = False):
 
     if not command:
         speak("Да, я слушаю.", block=True)
-        update_ui_state("idle", "Ожидаю команду...")
+        return_to_idle()
         return
 
     # Если команда пришла голосом, добавляем в ленту диалога
@@ -559,7 +590,7 @@ def _process_command(command: str, is_voice: bool = False):
             update_ui_state("speaking", response)
             set_ui_dialog("ПЯТНИЦА ⚡", response)
             speak(response, block=True)
-            update_ui_state("idle", "Ожидаю команду...")
+            return_to_idle()
             return
         if action in ("shutdown", "restart"):
             if is_yes(command):
@@ -578,7 +609,7 @@ def _process_command(command: str, is_voice: bool = False):
             update_ui_state("speaking", msg)
             set_ui_dialog("ПЯТНИЦА ⚡", msg)
             speak(msg, block=True)
-            update_ui_state("idle", "Ожидаю команду...")
+            return_to_idle()
             return
 
     update_ui_state("thinking", "Пятница думает...")
@@ -612,7 +643,7 @@ def _process_command(command: str, is_voice: bool = False):
     # После завершения текстовой команды возвращаем сферу в режим ожидания.
     # В голосовом диалоге следующее состояние (listening) выставит цикл _voice_session.
     if not is_voice:
-        update_ui_state("idle", "Ожидаю команду...")
+        return_to_idle()
 
 
 WEBVIEW2_URL = "https://go.microsoft.com/fwlink/p/?LinkId=2124703"
@@ -650,6 +681,10 @@ def main():
         warm_up_async(load_settings())
     except Exception:
         traceback.print_exc()
+
+    # Списки программ готовим заранее: PowerShell отвечает 1–3 секунды
+    from assistant.app_launcher import warm_up_async as warm_up_programs
+    warm_up_programs()
 
     # Запускаем иконку в системном трее
     _start_tray_icon(api)

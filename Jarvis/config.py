@@ -136,6 +136,8 @@ DEFAULT_SETTINGS = {
     "error_sound": True,
     "shutdown_sound": True,
     "voice_responses": True,
+    # Ждать слово активации в фоне. Для этого микрофон включён постоянно, поэтому по умолчанию выключено.
+    "wake_word_listening": False,
     "ai_enabled": True,
     "ai_provider": "auto",
     "gemini_enabled": True,
@@ -310,6 +312,7 @@ SETTINGS_VALIDATORS = {
     "speech_rate": lambda v: _clean_int(v, 50, 400),
     "voice_profile": lambda v: _clean_choice(v, VOICE_PROFILES),
     "voice_responses": _clean_bool,
+    "wake_word_listening": _clean_bool,
     "wake_word": lambda v: _clean_text(v, 50, allow_empty=False),
 }
 
