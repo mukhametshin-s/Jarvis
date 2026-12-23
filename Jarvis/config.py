@@ -101,16 +101,17 @@ def atomic_write_json(path, data, indent=4):
                 file.flush()
                 os.fsync(file.fileno())
             # Windows не позволяет заменить файл, пока его читает другой поток
-            # (WinError 5). Чтение длится микросекунды — повторяем подстановку,
-            # вместо того чтобы терять запись; на остальных ОС замена сразу успешна.
-            for attempt in range(20):
+            # (WinError 5). Повторяем подстановку, вместо того чтобы терять запись;
+            # на остальных ОС замена сразу успешна. В проде читатели держат тот же
+            # FILE_LOCK, поэтому здесь это только защита от внешних держателей файла.
+            for attempt in range(50):
                 try:
                     os.replace(tmp_name, path)
                     break
                 except PermissionError:
-                    if attempt == 19:
+                    if attempt == 49:
                         raise
-                    time.sleep(min(0.05, 0.005 * (attempt + 1)))
+                    time.sleep(min(0.05, 0.01 * (attempt + 1)))
         except BaseException:
             try:
                 os.unlink(tmp_name)

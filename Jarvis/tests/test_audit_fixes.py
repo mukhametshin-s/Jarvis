@@ -519,6 +519,11 @@ class AtomicJson(unittest.TestCase):
             while not stop.is_set():
                 try:
                     json.loads(target.read_text(encoding='utf-8'))
+                except PermissionError:
+                    # Windows: в момент подстановки os.replace файл нельзя открыть
+                    # (WinError 5) — транзиентно, не «половинчатый» JSON. Читаем ещё раз.
+                    # В проде читатели держат FILE_LOCK, здесь ретрай имитирует это.
+                    continue
                 except Exception as exc:    # noqa: BLE001
                     errors.append(exc)
 
