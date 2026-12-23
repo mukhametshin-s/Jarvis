@@ -9,7 +9,8 @@ from assistant.speech import (
     stop_speaking,
     activation_sound,
     error_sound,
-    shutdown_sound
+    shutdown_sound,
+    unrecognized_sound
 )
 from assistant.brain import no_answer_message, route_command
 from assistant.voice_control import control_action
@@ -97,6 +98,8 @@ def listen_for_command():
             return ""
         if status == "error":
             time.sleep(0.1)
+        else:
+            unrecognized_sound()
         remaining = max(1.0, deadline - time.monotonic())
 
 

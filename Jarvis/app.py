@@ -32,7 +32,8 @@ from assistant.speech import (
     activation_sound,
     error_sound,
     shutdown_sound,
-    standby_sound
+    standby_sound,
+    unrecognized_sound
 )
 from assistant.brain import no_answer_message, route_command
 from assistant.voice_control import control_action
@@ -561,6 +562,7 @@ def _voice_dialog(first_command=None):
                 if status == "error":
                     time.sleep(0.1)
                 else:
+                    unrecognized_sound()
                     update_ui_state("listening", "Не расслышала, повторите...")
                 continue
             # Тишина дольше таймаута — возвращаемся в спящий режим, ждём «пятницу»

@@ -300,3 +300,12 @@ def standby_sound():
         _beep(1500, 70)
         _beep(1100, 70)
         _beep(750, 140)
+
+
+def unrecognized_sound():
+    """Низкий «вопросительный» сигнал: Пятница не расслышала или не распознала речь."""
+    settings = load_settings()
+    if settings.get("unrecognized_sound", True):
+        _beep(650, 80)
+        _beep(450, 80)
+        _beep(550, 160)
