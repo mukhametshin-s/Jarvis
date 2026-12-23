@@ -209,7 +209,7 @@ class ClearDialogHistory(unittest.TestCase):
         self.assertIn('ОЧИСТИТЬ', HTML)
 
 
-class QuickPanel(unittest.TestCase):
+class HideWindow(unittest.TestCase):
     def setUp(self):
         stack = windows_stubs()
         stack.__enter__()
@@ -217,17 +217,16 @@ class QuickPanel(unittest.TestCase):
         import app
         self.app = app
 
-    def test_hiding_main_window_shows_quick_panel(self):
-        main_win, panel = MagicMock(), MagicMock()
-        self.app.active_window, self.app.quick_window = main_win, panel
+    def test_hiding_main_window_has_no_quick_panel(self):
+        main_win = MagicMock()
+        self.app.active_window = main_win
         self.app.window_visible = True
+        self.assertFalse(hasattr(self.app, 'quick_window'))
         self.app._set_window_visible(False)
         main_win.hide.assert_called_once_with()
-        panel.show.assert_called_once_with()
         self.assertFalse(self.app.window_visible)
         self.app._set_window_visible(True)
         main_win.show.assert_called_once_with()
-        panel.hide.assert_called_once_with()
         self.assertTrue(self.app.window_visible)
 
 
