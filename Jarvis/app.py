@@ -136,7 +136,7 @@ def stop_session():
     stop_speaking()
     stop_listening()
     print("🔇 Сессия остановлена, возвращаюсь в спящий режим.")
-    return_to_idle(f"Не слушаю. Скажите «{wake_word()}».")
+    return_to_idle()
 
 
 def mute_microphone():

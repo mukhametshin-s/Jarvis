@@ -126,13 +126,13 @@ class MicrophoneOff(unittest.TestCase):
         process = self.run_session()
         process.assert_called_once_with('который час', is_voice=True)
         self.assertEqual(self.last_state()[0], 'idle')
-        self.assertIn('Не слушаю', self.last_state()[1])
+        self.assertEqual(self.last_state()[1], 'Скажите «Пятница».')
 
     def test_wake_word_plus_stop_does_not_execute(self):
         self.phrases = ['пятница, хватит', 'не должно услышать']
         self.run_session().assert_not_called()
         self.assertEqual(self.last_state()[0], 'idle')
-        self.assertIn('Не слушаю', self.last_state()[1])
+        self.assertEqual(self.last_state()[1], 'Скажите «Пятница».')
 
     def test_click_is_an_optional_activation(self):
         self.phrases = ['который час', '']
@@ -162,7 +162,7 @@ class MicrophoneOff(unittest.TestCase):
         self.assertTrue(self.app.command_queue.empty())
         self.assertIsNone(self.app.pending_action)
         self.assertEqual(self.last_state()[0], 'idle')
-        self.assertIn('Не слушаю', self.last_state()[1])
+        self.assertEqual(self.last_state()[1], 'Скажите «Пятница».')
 
     def test_background_listening_can_be_disabled(self):
         self.settings['wake_word_listening'] = False
