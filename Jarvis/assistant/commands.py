@@ -1940,7 +1940,149 @@ def make_screenshot():
         path
     )
 
+    _remember_screenshot(
+        path
+    )
+
     return path
+
+
+# Последний сделанный скриншот: по нему работает «открой скриншот».
+_last_screenshot = None
+_last_screenshot_time = 0.0
+
+# «Открой его» понимаем как скриншот только вскоре после его создания.
+_RECENT_SCREENSHOT_SECONDS = 300
+
+_SHOT_NOUN = r"(?:скриншот\w*|скрин\w*|снимок экрана|снимок)"
+
+_OPEN_SCREENSHOT_RE = re.compile(
+    r"(?:открой|открыть|покажи|показать|запусти|запустить|посмотреть)\s+"
+    r"(?:(?:мне|еще|ещё|последний|последнюю|этот|тот|мой|новый|свежий|"
+    r"только что сделанный|только что|сделанный|сохраненный)\s+)*"
+    + _SHOT_NOUN
+    + r"(?:\s+(?:который|что)\s+.+|\s+(?:только что|недавно|сейчас)\b.*)?"
+)
+
+_OPEN_LAST_RE = re.compile(
+    r"(?:открой|открыть|покажи|показать)(?:\s+мне)?\s+(?:его|ее|этот файл)"
+)
+
+_OPEN_SHOT_DIR_RE = re.compile(
+    r"(?:открой|открыть|покажи|показать)\s+папку\s+(?:со\s+|с\s+)?"
+    + _SHOT_NOUN
+)
+
+
+def _remember_screenshot(path):
+
+    global _last_screenshot, _last_screenshot_time
+
+    _last_screenshot = Path(
+        path
+    )
+
+    _last_screenshot_time = time.time()
+
+
+def is_screenshot_name(name):
+    """True, если фраза — просьба открыть скриншот («скриншот», «последний скриншот»)."""
+
+    phrase = intent.clean_phrase(
+        name
+    )
+
+    return bool(
+        re.fullmatch(
+            r"(?:(?:последний|последнюю|этот|мой|новый|свежий|сделанный)\s+)*"
+            + _SHOT_NOUN,
+            phrase
+        )
+    )
+
+
+def find_last_screenshot():
+    """Последний сделанный скриншот: из памяти, иначе самый свежий файл в папке."""
+
+    if (
+        _last_screenshot is not None
+        and _last_screenshot.is_file()
+    ):
+        return _last_screenshot
+
+    try:
+
+        files = [
+            file
+            for file in SCREENSHOT_DIR.glob(
+                "Screenshot_*.png"
+            )
+            if file.is_file()
+        ]
+
+    except OSError:
+
+        return None
+
+    if not files:
+
+        return None
+
+    return max(
+        files,
+        key=lambda file: (
+            file.stat().st_mtime,
+            file.name
+        )
+    )
+
+
+def open_last_screenshot():
+    """Открывает последний скриншот. Возвращает (статус, путь): opened / none / error."""
+
+    path = find_last_screenshot()
+
+    if path is None:
+
+        return "none", None
+
+    if _startfile(
+        str(path.resolve())
+    ):
+
+        return "opened", path
+
+    return "error", path
+
+
+def open_screenshot_folder():
+
+    SCREENSHOT_DIR.mkdir(
+        parents=True,
+        exist_ok=True
+    )
+
+    return _startfile(
+        str(SCREENSHOT_DIR)
+    )
+
+
+def open_last_screenshot_reply():
+
+    status, path = open_last_screenshot()
+
+    if status == "opened":
+
+        return "Открываю последний скриншот."
+
+    if status == "error":
+
+        return "Не получилось открыть скриншот."
+
+    return (
+        "Скриншотов пока нет. "
+        "Скажите «сделай скриншот»."
+    )
 
 
 # =========================================================
@@ -2863,6 +3005,28 @@ def handle_command(text):
     # СКРИНШОТ
     # =====================================================
 
+    phrase = intent.clean_phrase(text)
+
+    if _OPEN_SHOT_DIR_RE.fullmatch(phrase):
+
+        if open_screenshot_folder():
+
+            return "Открываю папку со скриншотами."
+
+        return "Не получилось открыть папку со скриншотами."
+
+    if (
+        _OPEN_SCREENSHOT_RE.fullmatch(phrase)
+        or (
+            _OPEN_LAST_RE.fullmatch(phrase)
+            and _last_screenshot is not None
+            and time.time() - _last_screenshot_time
+            <= _RECENT_SCREENSHOT_SECONDS
+        )
+    ):
+
+        return open_last_screenshot_reply()
+
     if (
         "сделай скриншот и открой его"
         in text
@@ -2872,9 +3036,14 @@ def handle_command(text):
 
             path = make_screenshot()
 
-            os.startfile(
-                path
-            )
+            if not _startfile(
+                str(path.resolve())
+            ):
+
+                return (
+                    "Скриншот сделан, но "
+                    "открыть его не получилось."
+                )
 
             return (
                 "Готово. Сделал скриншот "
@@ -2906,7 +3075,9 @@ def handle_command(text):
                 "Скриншот сохранён "
                 "в папке "
                 f"{SCREENSHOT_DIR.parent.name}\\{SCREENSHOT_DIR.name}. "
-                f"Имя файла: {path.name}."
+                f"Имя файла: {path.name}. "
+                "Скажите «открой скриншот», "
+                "чтобы посмотреть его."
             )
 
         except Exception as error:

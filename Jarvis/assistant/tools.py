@@ -19,8 +19,10 @@ from assistant.commands import (
     make_screenshot as internal_make_screenshot,
     music_next,
     music_play_pause,
+    is_screenshot_name,
     music_previous,
     open_application,
+    open_last_screenshot_reply,
     open_url as internal_open_url,
     open_yandex_music as internal_open_music,
     open_youtube as internal_open_youtube,
@@ -85,6 +87,8 @@ def tool_launch_app(app_name: str) -> str:
     app_name = str(app_name or "").strip()
     if not app_name:
         return "Не удалось запустить приложение: не указано название."
+    if is_screenshot_name(app_name):
+        return tool_open_screenshot()
     try:
         status, launched_name, choices = open_application(app_name)
         if status == "launched":
@@ -325,10 +329,21 @@ def tool_take_screenshot() -> str:
     try:
         res = internal_make_screenshot()
         if res:
-            return f"Скриншот экрана сохранён: {res}"
+            return (
+                f"Скриншот экрана сохранён: {res}. "
+                "Чтобы открыть его, используй tool_open_screenshot."
+            )
         return "Не удалось сохранить скриншот экрана."
     except Exception as e:
         return f"Ошибка создания скриншота: {str(e)}"
+
+
+def tool_open_screenshot() -> str:
+    """Открывает последний сделанный скриншот в программе просмотра изображений."""
+    try:
+        return open_last_screenshot_reply()
+    except Exception as e:
+        return f"Ошибка открытия скриншота: {str(e)}"
 
 
 MAX_TIMER_SECONDS = 7 * 24 * 3600
@@ -493,6 +508,7 @@ ALL_TOOLS = [
     tool_media_control,
     tool_volume_control,
     tool_take_screenshot,
+    tool_open_screenshot,
     tool_set_timer,
     tool_cancel_timer,
     tool_get_timer_status,
@@ -518,6 +534,7 @@ TOOL_DISPATCHER = {
     "tool_media_control": lambda args: tool_media_control(args.get("action", "")),
     "tool_volume_control": lambda args: tool_volume_control(args.get("action", "")),
     "tool_take_screenshot": lambda args: tool_take_screenshot(),
+    "tool_open_screenshot": lambda args: tool_open_screenshot(),
     "tool_set_timer": lambda args: tool_set_timer(args.get("seconds", 60), args.get("label", "")),
     "tool_cancel_timer": lambda args: tool_cancel_timer(),
     "tool_get_timer_status": lambda args: tool_get_timer_status(),
@@ -660,6 +677,14 @@ OPENAI_TOOLS_SCHEMA = [
         "function": {
             "name": "tool_take_screenshot",
             "description": "Делает снимок экрана (скриншот).",
+            "parameters": {"type": "object", "properties": {}},
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "tool_open_screenshot",
+            "description": "Открывает последний сделанный скриншот (когда просят открыть или показать скриншот).",
             "parameters": {"type": "object", "properties": {}},
         },
     },
