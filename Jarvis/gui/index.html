@@ -555,6 +555,156 @@
             padding-top: 10px;
             border-top: 1px solid rgba(0, 240, 255, 0.2);
         }
+
+        /* ========================================================= */
+        /* 3D-ГЛУБИНА: объёмные панели, кнопки, тени и блики         */
+        /* ========================================================= */
+        :root {
+            --depth-hi: inset 0 1px 0 rgba(160, 250, 255, 0.22);
+            --depth-lo: inset 0 -1px 0 rgba(0, 0, 0, 0.55);
+        }
+
+        body {
+            background:
+                radial-gradient(ellipse at 50% 38%, rgba(0, 240, 255, 0.07) 0%, rgba(0, 240, 255, 0) 55%),
+                radial-gradient(circle at center, #08172a 0%, #02060d 70%, #000205 100%);
+            box-shadow: inset 0 0 60px rgba(0, 240, 255, 0.10), inset 0 0 120px rgba(0, 0, 0, 0.6);
+        }
+
+        /* Верхняя панель — приподнятая «пластина» */
+        .titlebar {
+            background: linear-gradient(180deg, rgba(10, 34, 58, 0.92) 0%, rgba(3, 13, 25, 0.9) 100%);
+            box-shadow: var(--depth-hi), 0 6px 16px rgba(0, 0, 0, 0.55), 0 1px 0 rgba(0, 240, 255, 0.12);
+        }
+
+        .status-dot {
+            background: radial-gradient(circle at 35% 30%, #ffffff 0%, #00f0ff 40%, #00899a 100%);
+            box-shadow: 0 0 10px #00f0ff, 0 2px 3px rgba(0, 0, 0, 0.6);
+        }
+
+        /* Кнопки окна и действия — выпуклые, вдавливаются при нажатии */
+        .win-btn, .action-btn, .hint-btn {
+            transform: translateZ(0);
+            transition: background 0.2s, box-shadow 0.2s, transform 0.12s, border-color 0.2s, color 0.2s;
+        }
+
+        .win-btn {
+            background: linear-gradient(180deg, rgba(40, 110, 140, 0.45) 0%, rgba(4, 22, 40, 0.8) 100%);
+            box-shadow: var(--depth-hi), var(--depth-lo), 0 3px 6px rgba(0, 0, 0, 0.5);
+        }
+        .win-btn:hover {
+            background: linear-gradient(180deg, rgba(60, 170, 200, 0.5) 0%, rgba(6, 40, 66, 0.85) 100%);
+            box-shadow: var(--depth-hi), 0 0 12px rgba(0, 240, 255, 0.55), 0 4px 8px rgba(0, 0, 0, 0.5);
+            transform: translateY(-1px);
+        }
+        .win-btn:active {
+            transform: translateY(1px);
+            box-shadow: inset 0 2px 5px rgba(0, 0, 0, 0.7), 0 0 6px rgba(0, 240, 255, 0.3);
+        }
+        .win-btn.close:hover {
+            background: linear-gradient(180deg, rgba(255, 80, 110, 0.45) 0%, rgba(60, 6, 18, 0.85) 100%);
+            box-shadow: var(--depth-hi), 0 0 12px rgba(255, 40, 80, 0.6), 0 4px 8px rgba(0, 0, 0, 0.5);
+        }
+
+        .action-btn {
+            background: linear-gradient(180deg, rgba(0, 240, 255, 0.24) 0%, rgba(0, 90, 120, 0.12) 55%, rgba(0, 30, 50, 0.45) 100%);
+            box-shadow: var(--depth-hi), var(--depth-lo), 0 4px 10px rgba(0, 0, 0, 0.5);
+            text-shadow: 0 1px 2px rgba(0, 0, 0, 0.6);
+        }
+        .action-btn:hover {
+            background: linear-gradient(180deg, rgba(0, 240, 255, 0.48) 0%, rgba(0, 130, 170, 0.28) 55%, rgba(0, 50, 80, 0.5) 100%);
+            box-shadow: var(--depth-hi), 0 0 14px rgba(0, 240, 255, 0.6), 0 6px 12px rgba(0, 0, 0, 0.5);
+            transform: translateY(-1px);
+        }
+        .action-btn:active:not(:disabled) {
+            transform: translateY(1px);
+            box-shadow: inset 0 3px 6px rgba(0, 0, 0, 0.65), 0 0 6px rgba(0, 240, 255, 0.3);
+        }
+        .action-btn.danger {
+            background: linear-gradient(180deg, rgba(255, 60, 90, 0.26) 0%, rgba(120, 10, 30, 0.14) 55%, rgba(50, 4, 14, 0.5) 100%);
+            box-shadow: inset 0 1px 0 rgba(255, 170, 185, 0.22), var(--depth-lo), 0 4px 10px rgba(0, 0, 0, 0.5);
+        }
+        .action-btn.danger:hover {
+            background: linear-gradient(180deg, rgba(255, 60, 90, 0.5) 0%, rgba(150, 14, 40, 0.3) 55%, rgba(70, 6, 20, 0.55) 100%);
+            box-shadow: inset 0 1px 0 rgba(255, 170, 185, 0.3), 0 0 14px rgba(255, 60, 90, 0.6), 0 6px 12px rgba(0, 0, 0, 0.5);
+        }
+        .action-btn.success {
+            background: linear-gradient(180deg, rgba(0, 255, 170, 0.24) 0%, rgba(0, 110, 80, 0.12) 55%, rgba(0, 40, 30, 0.45) 100%);
+            box-shadow: inset 0 1px 0 rgba(170, 255, 225, 0.22), var(--depth-lo), 0 4px 10px rgba(0, 0, 0, 0.5);
+        }
+        .action-btn.success:hover {
+            background: linear-gradient(180deg, rgba(0, 255, 170, 0.48) 0%, rgba(0, 150, 110, 0.28) 55%, rgba(0, 60, 44, 0.5) 100%);
+            box-shadow: inset 0 1px 0 rgba(170, 255, 225, 0.3), 0 0 14px rgba(0, 255, 170, 0.6), 0 6px 12px rgba(0, 0, 0, 0.5);
+        }
+
+        .hint-btn {
+            background: linear-gradient(180deg, rgba(0, 240, 255, 0.14) 0%, rgba(0, 240, 255, 0.03) 100%);
+            box-shadow: var(--depth-hi), 0 2px 5px rgba(0, 0, 0, 0.45);
+        }
+        .hint-btn:hover { transform: translateY(-1px); box-shadow: var(--depth-hi), 0 0 10px rgba(0, 240, 255, 0.4), 0 4px 8px rgba(0, 0, 0, 0.5); }
+        .hint-btn:active { transform: translateY(1px); box-shadow: inset 0 2px 4px rgba(0, 0, 0, 0.6); }
+
+        /* Статус над сферой — объёмный текст */
+        .state-title {
+            text-shadow: 0 0 12px rgba(0, 240, 255, 0.8), 0 2px 4px rgba(0, 0, 0, 0.8);
+        }
+        .state-tag { text-shadow: 0 1px 3px rgba(0, 0, 0, 0.8); }
+
+        /* Уголки HUD — с лёгким свечением и тенью */
+        .corner { filter: drop-shadow(0 0 4px rgba(0, 240, 255, 0.7)) drop-shadow(0 2px 2px rgba(0, 0, 0, 0.7)); }
+
+        /* Нижняя панель — поднята над сценой */
+        .bottom-panel {
+            background: linear-gradient(180deg, rgba(8, 28, 48, 0.92) 0%, rgba(3, 12, 23, 0.95) 100%);
+            box-shadow: var(--depth-hi), 0 -10px 24px rgba(0, 0, 0, 0.55);
+        }
+
+        /* Лента диалога — «вдавленное» стекло */
+        .dialog-box {
+            background: linear-gradient(180deg, rgba(0, 10, 22, 0.85) 0%, rgba(0, 22, 40, 0.65) 100%);
+            box-shadow: inset 0 3px 10px rgba(0, 0, 0, 0.65), inset 0 -1px 0 rgba(0, 240, 255, 0.12), 0 1px 0 rgba(0, 240, 255, 0.1);
+        }
+
+        /* Реплики — слегка выпуклые карточки */
+        .msg-bubble {
+            border-radius: 6px;
+            box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 3px 8px rgba(0, 0, 0, 0.4);
+        }
+        .msg-item.user .msg-bubble {
+            background: linear-gradient(180deg, rgba(0, 240, 255, 0.14) 0%, rgba(0, 240, 255, 0.05) 100%);
+        }
+        .msg-item.bot .msg-bubble {
+            background: linear-gradient(180deg, rgba(255, 226, 89, 0.14) 0%, rgba(255, 226, 89, 0.05) 100%);
+        }
+        .msg-item.sys .msg-bubble {
+            background: linear-gradient(180deg, rgba(0, 50, 80, 0.4) 0%, rgba(0, 30, 50, 0.25) 100%);
+        }
+
+        /* Поля ввода — утоплены в панель */
+        .text-input, .form-input, .form-select {
+            box-shadow: inset 0 2px 6px rgba(0, 0, 0, 0.6), 0 1px 0 rgba(0, 240, 255, 0.12);
+        }
+        .text-input:focus, .form-input:focus, .form-select:focus {
+            box-shadow: inset 0 2px 6px rgba(0, 0, 0, 0.5), 0 0 12px rgba(0, 240, 255, 0.45);
+        }
+
+        /* Плашка таймера — парящая карточка */
+        .timer-badge {
+            background: linear-gradient(180deg, rgba(10, 36, 60, 0.9) 0%, rgba(3, 13, 25, 0.9) 100%);
+            box-shadow: var(--depth-hi), 0 0 12px rgba(0, 240, 255, 0.2), 0 8px 18px rgba(0, 0, 0, 0.6);
+        }
+
+        /* Окно настроек — глубокая модальная панель */
+        .modal-overlay {
+            background: radial-gradient(ellipse at 50% 0%, rgba(8, 30, 52, 0.96) 0%, rgba(2, 6, 12, 0.96) 70%);
+            box-shadow: inset 0 0 40px rgba(0, 240, 255, 0.15), 0 0 40px rgba(0, 240, 255, 0.3);
+        }
+        .modal-header { box-shadow: 0 6px 10px -8px rgba(0, 0, 0, 0.9); }
+        .modal-title { text-shadow: 0 0 10px rgba(0, 240, 255, 0.8), 0 2px 3px rgba(0, 0, 0, 0.8); }
+
+        @media (prefers-reduced-motion: reduce) {
+            .win-btn:hover, .action-btn:hover, .hint-btn:hover { transform: none; }
+        }
     </style>
 </head>
 <body>
@@ -830,7 +980,48 @@
             const coreColor = rgba(view.core, 0.9);
             const radius = baseRadius + Math.sin(breath) * view.amplitude;
 
-            // Ядро
+            // Источник света: сверху-слева-спереди (общий для тела сферы, точек и бликов)
+            const lx = -0.42, ly = -0.52, lz = -0.74;
+
+            // Мягкая тень на «полу» под сферой — даёт ощущение, что она парит
+            const floorY = cy + radius * 1.62;
+            const floorPulse = 1 - Math.sin(breath) * 0.04;
+            ctx.save();
+            ctx.translate(cx, floorY);
+            ctx.scale(1, 0.16);
+            const floorGrad = ctx.createRadialGradient(0, 0, 0, 0, 0, radius * 1.25 * floorPulse);
+            floorGrad.addColorStop(0, rgba(view.color, 0.30));
+            floorGrad.addColorStop(0.45, rgba(view.color, 0.10));
+            floorGrad.addColorStop(1, rgba(view.color, 0));
+            ctx.fillStyle = floorGrad;
+            ctx.beginPath();
+            ctx.arc(0, 0, radius * 1.25 * floorPulse, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.restore();
+
+            // Ореол позади сферы
+            const halo = ctx.createRadialGradient(cx, cy, radius * 0.9, cx, cy, radius * 1.9);
+            halo.addColorStop(0, rgba(view.color, 0.14));
+            halo.addColorStop(1, rgba(view.color, 0));
+            ctx.fillStyle = halo;
+            ctx.beginPath();
+            ctx.arc(cx, cy, radius * 1.9, 0, Math.PI * 2);
+            ctx.fill();
+
+            // Объёмное «стеклянное» тело сферы: свет слева-сверху, тёмный край справа-снизу
+            const hx = cx + lx * radius * 0.75;
+            const hy = cy + ly * radius * 0.75;
+            const bodyGrad = ctx.createRadialGradient(hx, hy, radius * 0.05, cx + radius * 0.12, cy + radius * 0.14, radius * 1.05);
+            bodyGrad.addColorStop(0, rgba(view.core, 0.30));
+            bodyGrad.addColorStop(0.45, rgba(view.color, 0.10));
+            bodyGrad.addColorStop(0.85, 'rgba(0, 6, 14, 0.50)');
+            bodyGrad.addColorStop(1, 'rgba(0, 3, 8, 0.70)');
+            ctx.fillStyle = bodyGrad;
+            ctx.beginPath();
+            ctx.arc(cx, cy, radius, 0, Math.PI * 2);
+            ctx.fill();
+
+            // Ядро (светится внутри объёма)
             const coreGradient = ctx.createRadialGradient(cx, cy, 5, cx, cy, radius * 0.45);
             coreGradient.addColorStop(0, '#ffffff');
             coreGradient.addColorStop(0.3, coreColor);
@@ -867,24 +1058,78 @@
                 const screenY = cy + y1 * radius * scale;
                 const alpha = Math.max(0.15, Math.min(1.0, (z2 + 1.2) / 2.2));
 
-                projectedPoints.push({ x: screenX, y: screenY, z: z2, alpha: alpha, scale: scale });
+                projectedPoints.push({ x: screenX, y: screenY, z: z2, alpha: alpha, scale: scale, nx: x1, ny: y1, nz: z2 });
             }
 
             projectedPoints.sort((a, b) => a.z - b.z);
 
+            // Дальние точки рисуем тусклее и мельче, ближние — ярче и с бликом от источника света
             for (let p of projectedPoints) {
-                ctx.fillStyle = primaryColor;
-                ctx.globalAlpha = p.alpha;
-                ctx.shadowBlur = p.scale * 8;
-                ctx.shadowColor = primaryColor;
+                const lit = Math.max(0, p.nx * lx + p.ny * ly + p.nz * lz);   // 0..1
+                const shade = Math.pow(lit, 1.6);
+                const pointColor = view.color.map((v) => v + (255 - v) * shade * 0.75);
+                const fill = rgba(pointColor, 1);
+
+                ctx.fillStyle = fill;
+                const front = 1 - (p.z + 1) / 2;   // 1 — ближняя точка, 0 — дальняя
+                ctx.globalAlpha = Math.min(1, 0.22 + 0.58 * front + 0.25 * shade);
+                ctx.shadowBlur = p.scale * 8 * (0.6 + shade);
+                ctx.shadowColor = fill;
 
                 ctx.beginPath();
-                ctx.arc(p.x, p.y, Math.max(1, p.scale * 2.2), 0, Math.PI * 2);
+                ctx.arc(p.x, p.y, Math.max(0.9, p.scale * 2.2 * (0.8 + 0.35 * shade)), 0, Math.PI * 2);
                 ctx.fill();
             }
 
             ctx.globalAlpha = 1.0;
             ctx.shadowBlur = 0;
+
+            // Кромка (fresnel): светящийся ободок по краю сферы
+            const rim = ctx.createRadialGradient(cx, cy, radius * 0.78, cx, cy, radius * 1.02);
+            rim.addColorStop(0, rgba(view.color, 0));
+            rim.addColorStop(0.8, rgba(view.color, 0.10));
+            rim.addColorStop(1, rgba(view.color, 0.38));
+            ctx.fillStyle = rim;
+            ctx.beginPath();
+            ctx.arc(cx, cy, radius * 1.02, 0, Math.PI * 2);
+            ctx.fill();
+
+            // Блик-«окно» на стекле (верх-лево)
+            ctx.save();
+            ctx.translate(cx + lx * radius * 0.58, cy + ly * radius * 0.62);
+            ctx.rotate(-0.72);
+            ctx.scale(1, 0.55);
+            const gloss = ctx.createRadialGradient(0, 0, 0, 0, 0, radius * 0.5);
+            gloss.addColorStop(0, 'rgba(255, 255, 255, 0.42)');
+            gloss.addColorStop(0.6, 'rgba(255, 255, 255, 0.10)');
+            gloss.addColorStop(1, 'rgba(255, 255, 255, 0)');
+            ctx.fillStyle = gloss;
+            ctx.beginPath();
+            ctx.arc(0, 0, radius * 0.5, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.restore();
+
+            // Яркая точка зеркального отражения
+            const spec = ctx.createRadialGradient(cx + lx * radius * 0.5, cy + ly * radius * 0.5, 0,
+                                                  cx + lx * radius * 0.5, cy + ly * radius * 0.5, radius * 0.12);
+            spec.addColorStop(0, 'rgba(255, 255, 255, 0.85)');
+            spec.addColorStop(1, 'rgba(255, 255, 255, 0)');
+            ctx.fillStyle = spec;
+            ctx.beginPath();
+            ctx.arc(cx + lx * radius * 0.5, cy + ly * radius * 0.5, radius * 0.12, 0, Math.PI * 2);
+            ctx.fill();
+
+            // Нижний отражённый свет (подсветка от «пола»)
+            const bounce = ctx.createRadialGradient(cx + radius * 0.1, cy + radius * 0.95, 0, cx + radius * 0.1, cy + radius * 0.95, radius * 0.55);
+            bounce.addColorStop(0, rgba(view.color, 0.22));
+            bounce.addColorStop(1, rgba(view.color, 0));
+            ctx.save();
+            ctx.beginPath();
+            ctx.arc(cx, cy, radius, 0, Math.PI * 2);
+            ctx.clip();
+            ctx.fillStyle = bounce;
+            ctx.fillRect(cx - radius, cy, radius * 2, radius);
+            ctx.restore();
 
             requestAnimationFrame(renderSphere);
         }
@@ -893,9 +1138,22 @@
             ctx.save();
             ctx.translate(cx, cy);
             ctx.rotate(angle1);
+            const ry = r * (0.65 + 0.35 * Math.cos(angle2));
 
+            // Тёмная тень кольца со смещением — кольцо «отрывается» от фона
             ctx.beginPath();
-            ctx.ellipse(0, 0, r, r * (0.65 + 0.35 * Math.cos(angle2)), 0, 0, Math.PI * 2);
+            ctx.ellipse(0, 5, r, ry, 0, 0, Math.PI * 2);
+            ctx.strokeStyle = 'rgba(0, 0, 0, 0.45)';
+            ctx.lineWidth = lineWidth + 1.5;
+            ctx.setLineDash(dashPattern || []);
+            ctx.shadowBlur = 8;
+            ctx.shadowColor = 'rgba(0, 0, 0, 0.6)';
+            ctx.globalAlpha = 0.6;
+            ctx.stroke();
+
+            // Само кольцо
+            ctx.beginPath();
+            ctx.ellipse(0, 0, r, ry, 0, 0, Math.PI * 2);
             ctx.strokeStyle = color;
             ctx.lineWidth = lineWidth;
             ctx.setLineDash(dashPattern || []);
