@@ -54,7 +54,10 @@ def _probe_root(openai_url: str) -> str:
     if not is_local(openai_url):
         return _root_url(openai_url)
     parsed = urlparse(openai_url or "http://localhost:11434/v1")
-    port = parsed.port or 11434
+    try:
+        port = parsed.port or 11434
+    except ValueError:
+        port = 11434
     return f"{parsed.scheme or 'http'}://127.0.0.1:{port}"
 
 
@@ -75,11 +78,19 @@ def is_running(openai_url: str) -> bool:
 
 
 def installed_models(openai_url: str) -> list:
-    data = _get_json(_probe_root(openai_url) + "/api/tags", timeout=5.0) or {}
-    return [m.get("name", "") for m in data.get("models", []) if isinstance(m, dict)]
+    data = _get_json(_probe_root(openai_url) + "/api/tags", timeout=5.0)
+    if not isinstance(data, dict):
+        return []
+    models = data.get("models", [])
+    if not isinstance(models, list):
+        return []
+    return [m.get("name", "") for m in models if isinstance(m, dict)]
 
 
 def has_model(openai_url: str, model: str) -> bool:
+    model = (model or "").strip()
+    if not model:
+        return False
     names = installed_models(openai_url)
     wanted = model if ":" in model else model + ":latest"
     return wanted in names
@@ -146,9 +157,15 @@ def _child_env(openai_url: str) -> dict:
     env = dict(os.environ)
     bundle = getattr(sys, "_MEIPASS", None)
     if getattr(sys, "frozen", False) and bundle:
-        bundle_norm = os.path.normcase(os.path.abspath(bundle))
-        parts = [p for p in env.get("PATH", "").split(os.pathsep)
-                 if p and not os.path.normcase(os.path.abspath(p)).startswith(bundle_norm)]
+        bundle_norm = os.path.normcase(os.path.abspath(bundle)).rstrip(os.sep)
+        bundle_prefix = bundle_norm + os.sep
+        parts = [
+            p for p in env.get("PATH", "").split(os.pathsep)
+            if p and not (
+                (norm_p := os.path.normcase(os.path.abspath(p)).rstrip(os.sep)) == bundle_norm
+                or norm_p.startswith(bundle_prefix)
+            )
+        ]
         env["PATH"] = os.pathsep.join(parts)
     _with_no_proxy(env)
     for key in list(env):
@@ -361,4 +378,8 @@ def strip_thinking(text: str) -> str:
     text = _THINK_RE.sub("", text)
     if "</think>" in text:  # открывающий тег мог быть обрезан
         text = text.split("</think>", 1)[1]
+    if "<think>" in text.lower():  # закрывающий тег мог не поместиться в max_tokens
+        lower = text.lower()
+        idx = lower.find("<think>")
+        text = text[:idx]
     return text.strip()

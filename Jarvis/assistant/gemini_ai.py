@@ -1,10 +1,20 @@
 import os
+import re
+import threading
 from google import genai
 from google.genai import types
 
 from config import load_settings
 from assistant.memory import memory_manager
 from assistant.tools import ALL_TOOLS
+
+GEMINI_TIMEOUT_MS = 30_000
+_MARKDOWN_RE = re.compile(r"[*#`_~]+|\[([^\]]+)\]\([^)]+\)")
+_LOCK_INIT_GUARD = threading.Lock()
+
+
+def _clean_tts_text(text: str) -> str:
+    return _MARKDOWN_RE.sub(lambda m: m.group(1) or "", text).strip()
 
 SYSTEM_INSTRUCTION = """Ты — Пятница (Friday), персональный голосовой ассистент пользователя на компьютере Windows.
 Твоя цель — мгновенно и точно помогать пользователю в любых делах: выполнять команды управления компьютером и отвечать на любые вопросы.
@@ -34,10 +44,21 @@ def is_auth_error(error) -> bool:
 
 class GeminiBrain:
     def __init__(self):
+        self._lock = threading.RLock()
         self.client = None
         self.chat = None
         self.model_name = "gemini-3.5-flash-lite"
         self._initialize()
+
+    def _get_lock(self):
+        lock = getattr(self, "_lock", None)
+        if lock is None:
+            with _LOCK_INIT_GUARD:
+                lock = getattr(self, "_lock", None)
+                if lock is None:
+                    lock = threading.RLock()
+                    self._lock = lock
+        return lock
 
     def _get_api_key(self) -> str:
         key = load_settings().get("gemini_api_key", "").strip()
@@ -51,61 +72,80 @@ class GeminiBrain:
             temperature=0.7,
         )
 
-    def _initialize(self):
-        api_key = self._get_api_key()
-        if not api_key:
-            self.client = None
-            self.chat = None
-            return
+    @staticmethod
+    def _close_client(client):
+        close = getattr(client, "close", None)
+        if callable(close):
+            try:
+                close()
+            except Exception:
+                pass
 
-        try:
-            settings = load_settings()
-            self.model_name = settings.get("gemini_model", "gemini-3.5-flash-lite")
-            self.client = genai.Client(api_key=api_key)
-            self.chat = self.client.chats.create(
-                model=self.model_name,
-                config=self._build_config(),
-            )
-            print(f"✨ Gemini Brain успешно инициализирован (модель: {self.model_name}).")
-        except Exception as e:
-            print(f"⚠️ Ошибка инициализации Gemini Brain: {e}")
-            self.client = None
-            self.chat = None
+    def _initialize(self):
+        with self._get_lock():
+            old_client = self.client
+            api_key = self._get_api_key()
+            if not api_key:
+                self.client = None
+                self.chat = None
+                self._close_client(old_client)
+                return
+
+            try:
+                settings = load_settings()
+                self.model_name = settings.get("gemini_model", "gemini-3.5-flash-lite")
+                http_options = types.HttpOptions(timeout=GEMINI_TIMEOUT_MS)
+                self.client = genai.Client(api_key=api_key, http_options=http_options)
+                self.chat = self.client.chats.create(
+                    model=self.model_name,
+                    config=self._build_config(),
+                )
+                print(f"✨ Gemini Brain успешно инициализирован (модель: {self.model_name}).")
+            except Exception as e:
+                print(f"⚠️ Ошибка инициализации Gemini Brain: {e}")
+                self.client = None
+                self.chat = None
+            finally:
+                if old_client is not None and old_client is not self.client:
+                    self._close_client(old_client)
 
     def sync_memory(self, reset_chat: bool = False):
         """Обновляет системный промпт или сбрасывает чат после изменения памяти."""
-        if not self.client:
-            return
-        if reset_chat or self.chat is None:
-            self.chat = self.client.chats.create(
-                model=self.model_name,
-                config=self._build_config(),
-            )
-        else:
-            history = self.chat.get_history()
-            self.chat = self.client.chats.create(
-                model=self.model_name,
-                config=self._build_config(),
-                history=history,
-            )
+        with self._get_lock():
+            if not self.client:
+                return
+            if reset_chat or self.chat is None:
+                self.chat = self.client.chats.create(
+                    model=self.model_name,
+                    config=self._build_config(),
+                )
+            else:
+                history = self.chat.get_history()
+                self.chat = self.client.chats.create(
+                    model=self.model_name,
+                    config=self._build_config(),
+                    history=history,
+                )
 
     def is_available(self) -> bool:
-        return self.client is not None and self.chat is not None
+        with self._get_lock():
+            return self.client is not None and self.chat is not None
 
     def process(self, user_text: str, save_history: bool = True) -> str:
         """
         Обрабатывает фразу пользователя через Gemini.
         Автоматически вызывает необходимые инструменты и возвращает итоговый ответ для синтеза речи.
         """
-        if not self.is_available():
-            self._initialize()
+        with self._get_lock():
             if not self.is_available():
-                return None
+                self._initialize()
+                if not self.is_available():
+                    return None
+            chat = self.chat
 
         try:
-            response = self.chat.send_message(user_text)
-            text = (response.text or "").strip()
-            text = text.replace("*", "").replace("#", "").replace("`", "")
+            response = chat.send_message(user_text)
+            text = _clean_tts_text(response.text or "")
             final_text = text if text else "Команда выполнена."
             if save_history:
                 memory_manager.add_message("user", user_text)

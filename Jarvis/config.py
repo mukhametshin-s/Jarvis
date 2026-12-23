@@ -52,7 +52,10 @@ def setup_logging():
     try:
         LOG_FILE.parent.mkdir(parents=True, exist_ok=True)
         if LOG_FILE.exists() and LOG_FILE.stat().st_size > 1_000_000:
-            LOG_FILE.replace(LOG_FILE.with_name("jarvis.old.log"))
+            try:
+                LOG_FILE.replace(LOG_FILE.with_name("jarvis.old.log"))
+            except OSError:
+                pass
         stream = open(LOG_FILE, "a", encoding="utf-8", errors="replace", buffering=1)
     except OSError:
         return None
@@ -203,6 +206,8 @@ def load_settings():
 
     result = DEFAULT_SETTINGS.copy()
     if not isinstance(settings, dict):
+        _backup_broken_settings()
+        ensure_config()
         return result
     result.update(settings)
     # Прежняя модель по умолчанию заменена на qwen3:8b.
@@ -283,6 +288,10 @@ def _clean_url(value):
         raise ValueError("некорректный порт") from None
     if parsed.scheme not in ("http", "https") or not parsed.hostname:
         raise ValueError("нужен адрес вида http://localhost:11434/v1")
+    if parsed.username is not None or parsed.password is not None:
+        raise ValueError("учётные данные в адресе не допускаются")
+    if parsed.query or parsed.fragment:
+        raise ValueError("параметры и фрагменты в адресе не допускаются")
     return value
 
 
@@ -343,10 +352,11 @@ def load_tasks():
         with open(
             TASKS_FILE,
             "r",
-            encoding="utf-8"
+            encoding="utf-8-sig"
         ) as file:
             tasks = json.load(file)
             if not isinstance(tasks, list):
+                backup_broken_file(TASKS_FILE)
                 return []
             return [t for t in tasks if isinstance(t, dict) and isinstance(t.get("text"), str)]
 
@@ -392,6 +402,3 @@ def wake_command(text):
     word = wake_word()
     match = re.match(rf"^\s*{re.escape(word)}(?!\w)[\s,.:;!?—-]*", text, re.I)
     return text[match.end():].strip() if match else None
-
-
-SETTINGS = load_settings()

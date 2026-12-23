@@ -1,9 +1,16 @@
 import json
 import os
+import re
 
 from config import load_settings
 from assistant.memory import memory_manager
 from assistant.tools import OPENAI_TOOLS_SCHEMA, TOOL_DISPATCHER
+
+_MARKDOWN_RE = re.compile(r"[*#`_~]+|\[([^\]]+)\]\([^)]+\)")
+
+
+def _clean_tts_text(text: str) -> str:
+    return _MARKDOWN_RE.sub(lambda m: m.group(1) or "", text).strip()
 
 # Таймауты (секунды) и число повторов HTTP-клиентов OpenAI-совместимых провайдеров.
 OPENROUTER_TIMEOUT = 30.0
@@ -71,7 +78,10 @@ class UniversalAIBrain:
             temperature=0.7,
             max_tokens=max_tokens,
         )
-        msg = resp.choices[0].message
+        choices = getattr(resp, "choices", None) or []
+        if not choices:
+            return None
+        msg = choices[0].message
 
         if msg.tool_calls:
             messages.append(msg)
@@ -88,7 +98,8 @@ class UniversalAIBrain:
                     messages=messages,
                     max_tokens=max_tokens,
                 )
-                final_text = (followup.choices[0].message.content or "").strip()
+                followup_choices = getattr(followup, "choices", None) or []
+                final_text = (followup_choices[0].message.content or "").strip() if followup_choices else ""
             except Exception:
                 final_text = ""
             if not final_text:
@@ -98,7 +109,7 @@ class UniversalAIBrain:
 
         from assistant.ollama_manager import strip_thinking
         final_text = strip_thinking(final_text)
-        clean_text = final_text.replace("*", "").replace("#", "").replace("`", "")
+        clean_text = _clean_tts_text(final_text)
         if save_history:
             memory_manager.add_message("user", user_text)
             memory_manager.add_message("assistant", clean_text)
@@ -111,7 +122,7 @@ class UniversalAIBrain:
         return None
 
     def _process_with_openrouter(self, user_text: str, settings: dict, save_history: bool = True):
-        api_key = settings.get("openrouter_api_key") or os.environ.get("OPENROUTER_API_KEY", "")
+        api_key = (settings.get("openrouter_api_key") or "").strip() or os.environ.get("OPENROUTER_API_KEY", "").strip()
         if not api_key:
             return None
 
@@ -148,6 +159,8 @@ class UniversalAIBrain:
             print(f"⚠️ Модель {model} не установлена. Выполните в PowerShell: ollama pull {model}")
             return None
         # Первый запрос 8B-модели грузит её в память, поэтому таймаут увеличен.
+        http_client = None
+        client_entered = False
         try:
             # Локальный сервер — мимо системного прокси, без глобальной правки NO_PROXY.
             extra = {}
@@ -156,12 +169,19 @@ class UniversalAIBrain:
                 extra["http_client"] = http_client
             with OpenAI(base_url=url, api_key="ollama", timeout=OLLAMA_TIMEOUT,
                         max_retries=CLIENT_MAX_RETRIES, **extra) as client:
+                client_entered = True
                 return self._process_openai_compatible(client, model, user_text, max_tokens=300,
                                                        save_history=save_history,
                                                        no_think=ollama_manager.is_qwen3(model))
         except Exception as e:
             print(f"⚠️ Ошибка Ollama (проверьте, запущена ли программа Ollama): {e}")
             return None
+        finally:
+            if http_client is not None and not client_entered:
+                try:
+                    http_client.close()
+                except Exception:
+                    pass
 
     def process(self, user_text: str, save_history: bool = True) -> str:
         """Главная точка входа обработки запроса с поддержкой авто-выбора и fallback."""
@@ -178,7 +198,7 @@ class UniversalAIBrain:
                 continue
             try:
                 result = providers[name](user_text, settings, save_history=save_history)
-            except (ImportError, ValueError, OSError) as exc:
+            except Exception as exc:
                 print(f"Ошибка подключения {name}: {exc}")
                 continue
             if result:

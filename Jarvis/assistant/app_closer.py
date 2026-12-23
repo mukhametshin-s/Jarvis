@@ -81,6 +81,24 @@ def get_process_names(app_name):
     return {query} if query else set()
 
 
+def _configure_user32(user32):
+    """Задаёт argtypes/restype для корректной работы с 64-битными HWND."""
+    hwnd_t = ctypes.c_void_p
+    try:
+        user32.IsWindowVisible.argtypes = [hwnd_t]
+        user32.IsWindowVisible.restype = ctypes.c_bool
+        user32.GetWindowThreadProcessId.argtypes = [hwnd_t, ctypes.POINTER(ctypes.c_ulong)]
+        user32.GetWindowThreadProcessId.restype = ctypes.c_ulong
+        user32.GetWindowTextLengthW.argtypes = [hwnd_t]
+        user32.GetWindowTextLengthW.restype = ctypes.c_int
+        user32.GetWindowTextW.argtypes = [hwnd_t, ctypes.c_wchar_p, ctypes.c_int]
+        user32.GetWindowTextW.restype = ctypes.c_int
+        user32.PostMessageW.argtypes = [hwnd_t, ctypes.c_uint, ctypes.c_size_t, ctypes.c_ssize_t]
+        user32.PostMessageW.restype = ctypes.c_bool
+    except (AttributeError, TypeError):
+        pass
+
+
 def close_app_window(app_name):
     """
     Sends WM_CLOSE to visible windows belonging to the requested app.
@@ -111,6 +129,7 @@ def close_app_window(app_name):
         return "not_found", []
 
     user32 = ctypes.windll.user32
+    _configure_user32(user32)
     closed_windows = []
 
     EnumWindows = user32.EnumWindows
@@ -158,6 +177,7 @@ def close_app_window(app_name):
 def get_visible_window_pids():
     """PID процессов, у которых есть хотя бы одно видимое окно верхнего уровня."""
     user32 = ctypes.windll.user32
+    _configure_user32(user32)
     pids = set()
 
     EnumWindowsProc = ctypes.WINFUNCTYPE(

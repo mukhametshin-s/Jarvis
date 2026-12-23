@@ -14,6 +14,10 @@ DEFAULT_LONG_TERM_MEMORY = {
     "last_updated": ""
 }
 
+MAX_FACTS_PER_CATEGORY = 50
+MAX_FACT_KEY_LEN = 200
+MAX_FACT_VALUE_LEN = 500
+
 
 class MemoryManager:
     """
@@ -25,8 +29,6 @@ class MemoryManager:
 
     def __init__(self, max_short_term_turns: int = 12):
         self.max_short_term_turns = max_short_term_turns
-        CONFIG_DIR.mkdir(parents=True, exist_ok=True)
-        self._ensure_memory_files()
 
     @locked
     def _ensure_memory_files(self):
@@ -39,7 +41,7 @@ class MemoryManager:
     def _load_json(self, file_path, default):
         try:
             if file_path.exists():
-                with open(file_path, "r", encoding="utf-8") as f:
+                with open(file_path, "r", encoding="utf-8-sig") as f:
                     return json.load(f)
         except ValueError as e:
             # Битый JSON: следующее сохранение иначе затёрло бы его бесследно.
@@ -63,6 +65,8 @@ class MemoryManager:
         """Возвращает историю недавних сообщений диалога."""
         history = self._load_json(SHORT_TERM_FILE, [])
         if not isinstance(history, list):
+            if SHORT_TERM_FILE.exists():
+                backup_broken_file(SHORT_TERM_FILE)
             return []
         return [m for m in history if isinstance(m, dict)
                 and m.get("role") in ("assistant", "user") and isinstance(m.get("content"), str)]
@@ -101,6 +105,8 @@ class MemoryManager:
         """Возвращает всю структуру долгосрочной памяти."""
         data = self._load_json(LONG_TERM_FILE, {})
         if not isinstance(data, dict):
+            if LONG_TERM_FILE.exists():
+                backup_broken_file(LONG_TERM_FILE)
             data = {}
         for section in ["profile", "preferences", "important_facts"]:
             if not isinstance(data.get(section), dict):
@@ -113,17 +119,21 @@ class MemoryManager:
         Сохраняет или обновляет важный факт о пользователе.
         Категории: 'profile', 'preferences', 'important_facts'.
         """
-        category = category.lower().strip()
+        category = str(category if category is not None else "").lower().strip()
         if category not in ["profile", "preferences", "important_facts"]:
             category = "important_facts"
 
-        key = key.strip()
-        value = str(value).strip()
+        key = str(key if key is not None else "").strip()[:MAX_FACT_KEY_LEN]
+        value = str(value if value is not None else "").strip()[:MAX_FACT_VALUE_LEN]
         if not key or not value:
             return "Не удалось сохранить: пустой ключ или значение."
 
         data = self.get_long_term_data()
-        data[category][key] = value
+        section = data[category]
+        if key not in section and len(section) >= MAX_FACTS_PER_CATEGORY:
+            oldest_key = next(iter(section))
+            del section[oldest_key]
+        section[key] = value
         data["last_updated"] = datetime.now().strftime("%d.%m.%Y %H:%M")
         self._save_json(LONG_TERM_FILE, data)
 
@@ -133,7 +143,7 @@ class MemoryManager:
     @locked
     def forget_fact(self, key_query: str) -> str:
         """Удаляет факт из долгосрочной памяти по названию или части слова."""
-        key_query = key_query.lower().strip()
+        key_query = str(key_query if key_query is not None else "").lower().strip()
         if not key_query:
             return "Укажите, какой факт нужно забыть."
 

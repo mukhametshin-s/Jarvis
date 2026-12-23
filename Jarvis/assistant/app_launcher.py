@@ -135,8 +135,7 @@ def launch_from_start_menu(app_name):
             os.startfile(shell_target)
             return "launched", app_name, []
         except OSError as error:
-            print("Ошибка запуска приложения:", error)
-            return "error", None, []
+            print("Ошибка запуска Store-приложения, ищу ярлык:", error)
 
     # 2. Известные системные программы: сначала команда из PATH (нечёткий поиск
     #    по ярлыкам мог бы подхватить посторонний «calc» или «cmder»).

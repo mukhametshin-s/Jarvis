@@ -137,20 +137,20 @@ def tool_get_weather(city: str = "") -> str:
     Возвращает текущую погоду для указанного города (температура, ощущается как, ветер, осадки).
     Параметр city: название города (если пусто — используется город из памяти пользователя или Москва).
     """
-    city = (city or "").strip()
-    if not city:
-        data = memory_manager.get_long_term_data()
-        for section in ("profile", "important_facts", "preferences"):
-            for k, v in data.get(section, {}).items():
-                if "город" in k.lower() or "city" in k.lower():
-                    city = str(v).strip()
-                    break
-            if city:
-                break
-    if not city:
-        city = "Москва"
-
     try:
+        city = str(city if city is not None else "").strip()
+        if not city:
+            data = memory_manager.get_long_term_data()
+            for section in ("profile", "important_facts", "preferences"):
+                for k, v in data.get(section, {}).items():
+                    if "город" in k.lower() or "city" in k.lower():
+                        city = str(v).strip()
+                        break
+                if city:
+                    break
+        if not city:
+            city = "Москва"
+
         geo = requests.get(
             "https://geocoding-api.open-meteo.com/v1/search",
             params={"name": city, "count": 1, "language": "ru", "format": "json"},
@@ -173,10 +173,12 @@ def tool_get_weather(city: str = "") -> str:
             timeout=5,
         )
         weather.raise_for_status()
-        cur = weather.json().get("current", {})
+        cur = weather.json().get("current") or {}
         temp = cur.get("temperature_2m")
         feels = cur.get("apparent_temperature")
         wind = cur.get("wind_speed_10m")
+        if temp is None or feels is None or wind is None:
+            return f"Не удалось получить актуальные данные о погоде для '{city}'."
         desc = _WEATHER_CODES.get(cur.get("weather_code"), "без существенных осадков")
         city_name = loc.get("name", city)
         return (
@@ -229,8 +231,8 @@ def tool_media_control(action: str) -> str:
     Управляет воспроизведением музыки и видео на компьютере.
     Параметр action: 'play_pause' (воспроизведение/пауза), 'next' (следующий трек), 'previous' (предыдущий трек).
     """
-    action = action.lower().strip()
     try:
+        action = str(action if action is not None else "").lower().strip()
         if action in ["play_pause", "pause", "play", "стоп", "пауза", "пуск"]:
             music_play_pause()
             return "Воспроизведение переключено."
@@ -250,8 +252,8 @@ def tool_volume_control(action: str) -> str:
     Управляет системной громкостью звука на компьютере.
     Параметр action: 'up' (сделать громче), 'down' (сделать тише), 'mute' (включить/выключить звук).
     """
-    action = action.lower().strip()
     try:
+        action = str(action if action is not None else "").lower().strip()
         if action in ["up", "громче", "прибавить"]:
             volume_up()
             return "Громкость увеличена."
@@ -277,6 +279,9 @@ def tool_take_screenshot() -> str:
         return f"Ошибка создания скриншота: {str(e)}"
 
 
+MAX_TIMER_SECONDS = 7 * 24 * 3600
+
+
 def tool_set_timer(seconds: int, label: str = "") -> str:
     """
     Устанавливает таймер на указанное количество секунд.
@@ -284,12 +289,16 @@ def tool_set_timer(seconds: int, label: str = "") -> str:
     Параметр label: текстовое напоминание или причина таймера.
     """
     try:
+        if isinstance(seconds, bool):
+            return "Длительность таймера должна быть числом секунд."
         try:
             seconds = int(seconds)
         except (TypeError, ValueError, OverflowError):
             return "Длительность таймера должна быть числом секунд."
         if seconds <= 0:
             return "Длительность таймера должна быть положительной."
+        if seconds > MAX_TIMER_SECONDS:
+            return "Длительность таймера не должна превышать 7 суток."
         ok = start_timer(seconds, label)
         if ok:
             minutes = seconds // 60
@@ -331,8 +340,8 @@ def tool_manage_tasks(action: str, task_text: str = "") -> str:
     Параметр action: 'add' (добавить дело), 'list_today' (список дел на сегодня), 'list_tomorrow' (список дел на завтра), 'complete' (отметить дело выполненным).
     Параметр task_text: текст задачи (для add и complete).
     """
-    action = action.lower().strip()
     try:
+        action = str(action if action is not None else "").lower().strip()
         if action == "add":
             return internal_add_task(task_text) if task_text else "Не указан текст задачи."
         if action in ["list_today", "today"]:
@@ -371,8 +380,8 @@ def tool_power_control(action: str) -> str:
     Управление питанием компьютера.
     Параметр action: 'lock' (заблокировать экран).
     """
-    action = action.lower().strip()
     try:
+        action = str(action if action is not None else "").lower().strip()
         if action in ["lock", "заблокировать"]:
             lock_windows()
             return "Компьютер заблокирован."
@@ -388,9 +397,12 @@ def tool_save_user_memory(category: str, key: str, value: str) -> str:
     Сохраняет важный проверенный факт о пользователе в долговременную память (профиль, предпочтения, важные заметки).
     Параметр category: 'profile', 'preferences', 'important_facts'.
     """
-    res = memory_manager.remember_fact(category, key, value)
-    _sync_gemini_session(reset_chat=False)
-    return res
+    try:
+        res = memory_manager.remember_fact(category, key, value)
+        _sync_gemini_session(reset_chat=False)
+        return res
+    except Exception as e:
+        return f"Не удалось сохранить факт: {str(e)}"
 
 
 def tool_recall_user_memory(query: str = "") -> str:
@@ -400,9 +412,12 @@ def tool_recall_user_memory(query: str = "") -> str:
 
 def tool_forget_user_memory(key: str) -> str:
     """Удаляет факт о пользователе из долговременной памяти."""
-    res = memory_manager.forget_fact(key)
-    _sync_gemini_session(reset_chat=False)
-    return res
+    try:
+        res = memory_manager.forget_fact(key)
+        _sync_gemini_session(reset_chat=False)
+        return res
+    except Exception as e:
+        return f"Не удалось удалить факт: {str(e)}"
 
 
 def tool_clear_dialog_history() -> str:
@@ -448,7 +463,7 @@ TOOL_DISPATCHER = {
     "tool_media_control": lambda args: tool_media_control(args.get("action", "")),
     "tool_volume_control": lambda args: tool_volume_control(args.get("action", "")),
     "tool_take_screenshot": lambda args: tool_take_screenshot(),
-    "tool_set_timer": lambda args: tool_set_timer(int(args.get("seconds", 60)), args.get("label", "")),
+    "tool_set_timer": lambda args: tool_set_timer(args.get("seconds", 60), args.get("label", "")),
     "tool_cancel_timer": lambda args: tool_cancel_timer(),
     "tool_get_timer_status": lambda args: tool_get_timer_status(),
     "tool_manage_tasks": lambda args: tool_manage_tasks(args.get("action", ""), args.get("task_text", "")),
