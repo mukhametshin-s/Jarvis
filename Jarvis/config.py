@@ -7,6 +7,7 @@ import sys
 import re
 import tempfile
 import threading
+import time
 from urllib.parse import urlparse
 
 for _stream in (sys.stdout, sys.stderr):
@@ -99,7 +100,17 @@ def atomic_write_json(path, data, indent=4):
                 json.dump(data, file, ensure_ascii=False, indent=indent)
                 file.flush()
                 os.fsync(file.fileno())
-            os.replace(tmp_name, path)
+            # Windows не позволяет заменить файл, пока его читает другой поток
+            # (WinError 5). Чтение длится микросекунды — повторяем подстановку,
+            # вместо того чтобы терять запись; на остальных ОС замена сразу успешна.
+            for attempt in range(20):
+                try:
+                    os.replace(tmp_name, path)
+                    break
+                except PermissionError:
+                    if attempt == 19:
+                        raise
+                    time.sleep(min(0.05, 0.005 * (attempt + 1)))
         except BaseException:
             try:
                 os.unlink(tmp_name)

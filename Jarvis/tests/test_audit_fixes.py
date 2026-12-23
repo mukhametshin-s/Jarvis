@@ -460,6 +460,24 @@ class AtomicJson(unittest.TestCase):
         self.assertEqual(json.loads(target.read_text(encoding='utf-8')), {'a': 'я'})
         self.assertEqual([p.name for p in self.dir.iterdir()], ['data.json'])
 
+    def test_replace_retries_when_windows_reader_holds_file(self):
+        target = self.dir / 'data.json'
+        config.atomic_write_json(target, {'v': 1})
+        attempts = {'n': 0}
+
+        def flaky_replace(src, dst):
+            attempts['n'] += 1
+            if attempts['n'] <= 2:
+                raise PermissionError(13, 'Permission denied')  # WinError 5 в Windows
+            return real_replace(src, dst)
+
+        real_replace = config.os.replace
+        with patch.object(config.os, 'replace', flaky_replace):
+            config.atomic_write_json(target, {'v': 2})
+        self.assertEqual(attempts['n'], 3)
+        self.assertEqual(json.loads(target.read_text(encoding='utf-8')), {'v': 2})
+        self.assertEqual([p.name for p in self.dir.iterdir()], ['data.json'])
+
     def test_failed_write_keeps_old_file_and_removes_temp(self):
         target = self.dir / 'data.json'
         config.atomic_write_json(target, {'v': 1})
