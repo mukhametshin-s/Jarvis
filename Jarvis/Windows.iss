@@ -191,7 +191,7 @@ var
 begin
   if CurStep <> ssPostInstall then
     Exit;
-  { Подпись проверяется ещё раз прямо перед запуском: файл в {tmp} могли подменить после загрузки. }
+  // Подпись проверяется ещё раз прямо перед запуском: файл в {tmp} могли подменить после загрузки.
   if WebView2Downloaded and IsSignedBy(ExpandConstant('{tmp}\MicrosoftEdgeWebview2Setup.exe'), 'Microsoft Corporation') then
   begin
     WizardForm.StatusLabel.Caption := CustomMessage('InstallingWebView2');
