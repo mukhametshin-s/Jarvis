@@ -355,18 +355,21 @@ def load_tasks():
             encoding="utf-8-sig"
         ) as file:
             tasks = json.load(file)
-            if not isinstance(tasks, list):
-                backup_broken_file(TASKS_FILE)
-                return []
-            return [t for t in tasks if isinstance(t, dict) and isinstance(t.get("text"), str)]
 
     except ValueError:
         # Следующее сохранение иначе затёрло бы повреждённый файл.
+        # Копию делаем после закрытия файла: в Windows открытый файл не переименовать.
         backup_broken_file(TASKS_FILE)
         return []
 
     except OSError:
         return []
+
+    if not isinstance(tasks, list):
+        # Файл уже закрыт — иначе в Windows os.replace падает с PermissionError.
+        backup_broken_file(TASKS_FILE)
+        return []
+    return [t for t in tasks if isinstance(t, dict) and isinstance(t.get("text"), str)]
 
 
 def save_tasks(tasks):
