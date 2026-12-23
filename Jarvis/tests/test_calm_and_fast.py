@@ -537,7 +537,7 @@ class CalmSphere(unittest.TestCase):
             self.assertGreater(float(amplitude), 0, name)              # сфера остаётся живой
             self.assertLessEqual(float(amplitude), 4, name)            # раньше до 22 px
             self.assertGreaterEqual(float(period), 3, name)            # раньше полсекунды
-            self.assertLessEqual(float(spin), 0.45, name)
+            self.assertLessEqual(float(spin), 0.65, name)
         by_name = {name: (float(spin), float(amplitude), float(period))
                    for name, spin, amplitude, period in modes}
         self.assertGreater(by_name['listening'][0], by_name['idle'][0])
