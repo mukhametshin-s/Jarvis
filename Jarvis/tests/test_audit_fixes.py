@@ -407,10 +407,11 @@ class OpenAIClients(unittest.TestCase):
                 patch.object(ollama_manager, 'has_model', return_value=True), \
                 patch.object(ollama_manager, 'local_http_client', return_value=None), \
                 patch.object(self.brain, '_process_openai_compatible', return_value='ok') as process:
-            result = self.brain._process_with_ollama('привет', {})
+            result = self.brain._process_with_ollama('привет', {'ollama_model': 'qwen3:8b'})
         self.assertEqual(result, 'ok')
         kwargs = self.factory.call_args.kwargs
-        self.assertEqual((kwargs['timeout'], kwargs['max_retries']), (180, 1))
+        # Без повторов: повтор после таймаута заставлял ждать ответа до шести минут.
+        self.assertEqual((kwargs['timeout'], kwargs['max_retries']), (180, 0))
         self.assertEqual(process.call_args.args[0], self.client)
         self.factory.return_value.__exit__.assert_called_once()
 

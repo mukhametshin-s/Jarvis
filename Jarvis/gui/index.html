@@ -138,8 +138,8 @@
         .state-banner {
             position: absolute;
             top: 20px;
-            left: 50%;
-            transform: translateX(-50%);
+            left: 28px;
+            right: 28px;
             z-index: 20;
             text-align: center;
             pointer-events: none;
@@ -176,8 +176,9 @@
 
         /* Единая лента диалога (текст + голос) */
         .dialog-box {
-            height: 155px;
-            max-height: 180px;
+            /* Лента занимает треть окна: видно 3–4 реплики, а сфера остаётся главной. */
+            height: 34vh;
+            min-height: 155px;
             overflow-y: auto;
             background: rgba(0, 18, 35, 0.7);
             border: 1px solid rgba(0, 240, 255, 0.25);
@@ -196,6 +197,45 @@
             background: rgba(0, 240, 255, 0.4);
             border-radius: 2px;
         }
+        /* Реплика, уходящая под верхний край, плавно гаснет, а не обрезается посередине строки. */
+        .dialog-box.scrolled {
+            -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 26px);
+            mask-image: linear-gradient(to bottom, transparent 0, #000 26px);
+        }
+
+        /* Подсказки в пустой ленте: исчезают после первой реплики */
+        .hints {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 6px;
+            margin-top: 2px;
+        }
+
+        .hint-btn {
+            background: rgba(0, 240, 255, 0.05);
+            border: 1px solid rgba(0, 240, 255, 0.25);
+            border-radius: 12px;
+            color: #9cdbf0;
+            font-size: 11px;
+            padding: 4px 10px;
+            cursor: pointer;
+            transition: all 0.2s;
+        }
+
+        .hint-btn:hover {
+            background: rgba(0, 240, 255, 0.18);
+            border-color: #00f0ff;
+            color: #ffffff;
+        }
+
+        button:focus-visible, input[type="checkbox"]:focus-visible, input[type="range"]:focus-visible {
+            outline: 2px solid #38ffff;
+            outline-offset: 2px;
+        }
+
+        button:disabled { opacity: 0.5; cursor: default; }
+
+        input[type="checkbox"], input[type="range"] { accent-color: #00f0ff; }
 
         .msg-item {
             display: flex;
@@ -234,13 +274,14 @@
         }
 
         .msg-meta .msg-time {
-            font-size: 8px;
-            color: rgba(255, 255, 255, 0.4);
+            font-size: 9px;
+            color: rgba(255, 255, 255, 0.5);
         }
 
         .msg-bubble {
-            font-size: 12px;
-            line-height: 1.35;
+            font-size: 13px;
+            line-height: 1.4;
+            user-select: text;
             padding: 6px 10px;
             border-radius: 4px;
             word-wrap: break-word;
@@ -353,10 +394,10 @@
             pointer-events: none;
             z-index: 40;
         }
-        .corner.tl { top: 48px; left: 8px; border-top: 2px solid #00f0ff; border-left: 2px solid #00f0ff; }
-        .corner.tr { top: 48px; right: 8px; border-top: 2px solid #00f0ff; border-right: 2px solid #00f0ff; }
-        .corner.bl { bottom: 120px; left: 8px; border-bottom: 2px solid #00f0ff; border-left: 2px solid #00f0ff; }
-        .corner.br { bottom: 120px; right: 8px; border-bottom: 2px solid #00f0ff; border-right: 2px solid #00f0ff; }
+        .corner.tl { top: 4px; left: 8px; border-top: 2px solid #00f0ff; border-left: 2px solid #00f0ff; }
+        .corner.tr { top: 4px; right: 8px; border-top: 2px solid #00f0ff; border-right: 2px solid #00f0ff; }
+        .corner.bl { bottom: 4px; left: 8px; border-bottom: 2px solid #00f0ff; border-left: 2px solid #00f0ff; }
+        .corner.br { bottom: 4px; right: 8px; border-bottom: 2px solid #00f0ff; border-right: 2px solid #00f0ff; }
 
         /* ========================================================= */
         /* ПАНЕЛЬ НАСТРОЕК API (STARK HUD MODAL)                     */
@@ -441,6 +482,7 @@
             display: flex;
             gap: 6px;
         }
+        .input-row .action-btn { height: 32px; }
 
         .section-divider {
             font-size: 10.5px;
@@ -481,17 +523,11 @@
             <span class="title-text">F.R.I.D.A.Y. // STARK AI HUD</span>
         </div>
         <div class="titlebar-right">
-            <button class="win-btn" onclick="openSettingsModal()" title="Настройки API нейросетей">⚙</button>
-            <button class="win-btn" onclick="minimizeWindow()" title="Свернуть">_</button>
-            <button class="win-btn close" onclick="closeWindow()" title="Закрыть">✕</button>
+            <button class="win-btn" onclick="openSettingsModal()" title="Настройки" aria-label="Настройки">⚙</button>
+            <button class="win-btn" onclick="minimizeWindow()" title="Свернуть" aria-label="Свернуть">_</button>
+            <button class="win-btn close" onclick="closeWindow()" title="Закрыть" aria-label="Закрыть">✕</button>
         </div>
     </div>
-
-    <!-- Уголки HUD -->
-    <div class="corner tl"></div>
-    <div class="corner tr"></div>
-    <div class="corner bl"></div>
-    <div class="corner br"></div>
 
     <!-- Центральная сфера Джарвиса -->
     <div class="sphere-container" onclick="triggerWake()" title="Нажмите для активации / перебивания">
@@ -500,6 +536,11 @@
             <div class="state-title" id="stateTitle">Скажите «Пятница»</div>
         </div>
         <canvas id="sphereCanvas"></canvas>
+        <!-- Уголки HUD вокруг сферы -->
+        <div class="corner tl"></div>
+        <div class="corner tr"></div>
+        <div class="corner bl"></div>
+        <div class="corner br"></div>
     </div>
 
     <!-- Нижняя панель диалога и ввода -->
@@ -511,6 +552,12 @@
                     <span class="msg-time">ONLINE</span>
                 </div>
                 <div class="msg-bubble">Инициализация завершена. Диалог доступен голосом и текстом.</div>
+            </div>
+            <div class="hints" id="hints">
+                <button class="hint-btn" onclick="useHint(this)">Открой настройки</button>
+                <button class="hint-btn" onclick="useHint(this)">Найди в браузере Википедия</button>
+                <button class="hint-btn" onclick="useHint(this)">Почему небо голубое?</button>
+                <button class="hint-btn" onclick="useHint(this)">Что ты умеешь?</button>
             </div>
         </div>
 
@@ -532,14 +579,14 @@
     <!-- ========================================================= -->
     <div class="modal-overlay" id="settingsModal">
         <div class="modal-header">
-            <span class="modal-title">⚙ НАСТРОЙКИ НЕЙРОСЕТЕЙ & API</span>
-            <button class="win-btn close" onclick="closeSettingsModal()">✕</button>
+            <span class="modal-title">⚙ НАСТРОЙКИ</span>
+            <button class="win-btn close" onclick="closeSettingsModal()" title="Закрыть (Esc)" aria-label="Закрыть настройки">✕</button>
         </div>
 
         <div class="form-group">
-            <label class="form-label">Активный источник интеллекта (AI Provider):</label>
+            <label class="form-label">Кто отвечает на вопросы:</label>
             <select id="cfgProvider" class="form-select">
-                <option value="auto">🔄 Автоматический (Gemini -> OpenRouter -> Ollama)</option>
+                <option value="auto">🔄 Автоматически: Gemini → OpenRouter → Ollama</option>
                 <option value="gemini">⚡ Google Gemini (Облако, быстро)</option>
                 <option value="openrouter">🌐 OpenRouter (Llama 3.3 / DeepSeek)</option>
                 <option value="ollama">💻 Локальная Ollama (Оффлайн)</option>
@@ -552,7 +599,7 @@
             <label class="form-label">Gemini API Key:</label>
             <div class="input-row">
                 <input type="password" id="cfgGeminiKey" class="form-input" placeholder="Введите ключ AI Studio...">
-                <button class="action-btn" onclick="togglePassVisibility('cfgGeminiKey')">👁</button>
+                <button class="action-btn" onclick="togglePassVisibility('cfgGeminiKey')" title="Показать ключ" aria-label="Показать ключ">👁</button>
             </div>
         </div>
         <div class="form-group">
@@ -566,7 +613,7 @@
             <label class="form-label">OpenRouter API Key (sk-or-v1-...):</label>
             <div class="input-row">
                 <input type="password" id="cfgOpenRouterKey" class="form-input" placeholder="sk-or-v1-...">
-                <button class="action-btn" onclick="togglePassVisibility('cfgOpenRouterKey')">👁</button>
+                <button class="action-btn" onclick="togglePassVisibility('cfgOpenRouterKey')" title="Показать ключ" aria-label="Показать ключ">👁</button>
             </div>
         </div>
         <div class="form-group">
@@ -581,7 +628,7 @@
             <input type="text" id="cfgOllamaUrl" class="form-input" value="http://localhost:11434/v1">
         </div>
         <div class="form-group">
-            <label class="form-label">Модель Ollama (Jarvis сам запускает сервер):</label>
+            <label class="form-label">Модель Ollama (если её нет, ответит другая установленная):</label>
             <input type="text" id="cfgOllamaModel" class="form-input" value="qwen3:8b">
         </div>
 
@@ -637,6 +684,7 @@
         let historyLoaded = false;
         let userSentMessage = false;
         let closeModalTimer = null;
+        let currentWakeWord = 'Пятница';
 
         const stateTag = document.getElementById('stateTag');
         const stateTitle = document.getElementById('stateTitle');
@@ -684,7 +732,7 @@
         function renderSphere() {
             ctx.clearRect(0, 0, canvas.width, canvas.height);
             const cx = canvas.width / 2;
-            const cy = canvas.height / 2;
+            const cy = canvas.height / 2 + 12;  // чуть ниже центра, чтобы кольца не задевали статус
 
             let speedMult = 1.0;
             let primaryColor = '#00f0ff';
@@ -827,6 +875,9 @@
                 itemClass = 'bot';
             }
 
+            const hints = document.getElementById('hints');
+            if (hints && itemClass !== 'sys') hints.remove();
+
             const item = document.createElement('div');
             item.className = 'msg-item ' + itemClass;
             item.innerHTML = `
@@ -847,6 +898,10 @@
             dialogBox.scrollTop = dialogBox.scrollHeight;
         };
 
+        dialogBox.addEventListener('scroll', () => {
+            dialogBox.classList.toggle('scrolled', dialogBox.scrollTop > 4);
+        });
+
         window.setDialog = function(author, message, timeStr) {
             window.appendMessage(author, message, timeStr);
         };
@@ -856,7 +911,7 @@
 
             if (state === 'idle') {
                 stateTag.textContent = 'SYSTEM STANDBY';
-                stateTitle.textContent = text || 'Скажите «Пятница»';
+                stateTitle.textContent = text || `Скажите «${currentWakeWord}»`;
                 stateTitle.style.color = '#ffffff';
                 statusDot.style.background = '#00f0ff';
                 statusDot.style.boxShadow = '0 0 10px #00f0ff';
@@ -901,7 +956,23 @@
             }
         }
 
-        window.addEventListener('pywebviewready', loadInitialDialogHistory);
+        // Слово активации берём из настроек: раньше экран всегда просил сказать «Пятница».
+        function loadWakeWord() {
+            if (!(window.pywebview && window.pywebview.api && window.pywebview.api.get_settings)) return;
+            window.pywebview.api.get_settings().then(data => {
+                if (!data || !data.wake_word) return;
+                const previous = `Скажите «${currentWakeWord}»`;
+                currentWakeWord = data.wake_word;
+                if (currentState === 'idle' && stateTitle.textContent === previous) {
+                    stateTitle.textContent = `Скажите «${currentWakeWord}»`;
+                }
+            }).catch(e => console.log('Settings load:', e));
+        }
+
+        window.addEventListener('pywebviewready', () => {
+            loadInitialDialogHistory();
+            loadWakeWord();
+        });
         setTimeout(loadInitialDialogHistory, 600);
 
         // ===================================================================
@@ -1021,6 +1092,7 @@
                         cfgStatus.style.color = '#00ffaa';
                         cfgStatus.textContent = '✓ Настройки успешно сохранены!';
                         if (currentState === 'idle') {
+                            currentWakeWord = wakeWord;
                             stateTitle.textContent = `Скажите «${wakeWord}»`;
                         }
                         if (closeModalTimer) clearTimeout(closeModalTimer);
@@ -1080,6 +1152,16 @@
             updateAssistantState('thinking', 'Пятница думает...');
             window.pywebview.api.send_text(val);
         }
+
+        function useHint(button) {
+            textInput.value = button.textContent;
+            sendInputText();
+        }
+
+        // Esc закрывает настройки
+        document.addEventListener('keydown', e => {
+            if (e.key === 'Escape' && settingsModal.style.display === 'flex') closeSettingsModal();
+        });
 
         function handleKey(e) {
             if (e.key === 'Enter') {

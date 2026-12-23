@@ -3,7 +3,7 @@ import datetime
 import psutil
 import requests
 
-from assistant.app_launcher import launch_from_start_menu
+from assistant import intent
 from assistant.commands import (
     add_task as internal_add_task,
     cancel_timer as internal_cancel_timer,
@@ -15,12 +15,12 @@ from assistant.commands import (
     get_today_tasks,
     get_tomorrow_tasks,
     google_search as internal_google_search,
-    launch_app as internal_launch_app,
     lock_windows,
     make_screenshot as internal_make_screenshot,
     music_next,
     music_play_pause,
     music_previous,
+    open_application,
     open_url as internal_open_url,
     open_yandex_music as internal_open_music,
     open_youtube as internal_open_youtube,
@@ -78,17 +78,15 @@ def _sync_gemini_session(reset_chat: bool = False):
 
 def tool_launch_app(app_name: str) -> str:
     """
-    Запускает программу, игру или приложение на компьютере (например: блокнот, хром, телеграм, dota 2, discord, калькулятор, проводник и др.).
+    Запускает программу, игру или приложение на компьютере (например: блокнот, хром, телеграм, dota 2, discord, калькулятор, проводник и др.)
+    или раздел параметров Windows (например: настройки, настройки звука, настройки экрана).
     Параметр app_name: название программы или приложения.
     """
     app_name = str(app_name or "").strip()
     if not app_name:
         return "Не удалось запустить приложение: не указано название."
     try:
-        if internal_launch_app(app_name):
-            return f"Приложение '{app_name}' успешно запущено."
-
-        status, launched_name, choices = launch_from_start_menu(app_name)
+        status, launched_name, choices = open_application(app_name)
         if status == "launched":
             return f"Приложение '{launched_name or app_name}' успешно запущено."
         if status == "ambiguous":
@@ -138,9 +136,21 @@ def tool_search_files(query: str) -> str:
         return f"Ошибка поиска файлов: {str(e)}"
 
 
+def _tomorrow_forecast(daily) -> str:
+    """« Завтра: …» из суточного прогноза; пустая строка, если сервис его не прислал."""
+    try:
+        code = daily["weather_code"][1]
+        low, high = daily["temperature_2m_min"][1], daily["temperature_2m_max"][1]
+    except (KeyError, IndexError, TypeError):
+        return ""
+    if low is None or high is None:
+        return ""
+    return f" Завтра: {_WEATHER_CODES.get(code, 'без существенных осадков')}, от {low} до {high} градусов."
+
+
 def tool_get_weather(city: str = "") -> str:
     """
-    Возвращает текущую погоду для указанного города (температура, ощущается как, ветер, осадки).
+    Возвращает погоду в городе сейчас и прогноз на завтра (температура, ветер, осадки).
     Параметр city: название города (если пусто — используется город из памяти пользователя или Москва).
     """
     try:
@@ -174,12 +184,15 @@ def tool_get_weather(city: str = "") -> str:
                 "latitude": loc["latitude"],
                 "longitude": loc["longitude"],
                 "current": "temperature_2m,apparent_temperature,weather_code,wind_speed_10m",
+                "daily": "weather_code,temperature_2m_min,temperature_2m_max",
+                "forecast_days": 2,
                 "timezone": "auto",
             },
             timeout=5,
         )
         weather.raise_for_status()
-        cur = weather.json().get("current") or {}
+        data = weather.json()
+        cur = data.get("current") or {}
         temp = cur.get("temperature_2m")
         feels = cur.get("apparent_temperature")
         wind = cur.get("wind_speed_10m")
@@ -190,6 +203,7 @@ def tool_get_weather(city: str = "") -> str:
         return (
             f"Сейчас в городе {city_name}: {desc}, температура {temp} градусов, "
             f"ощущается как {feels}, ветер {wind} км/ч."
+            + _tomorrow_forecast(data.get("daily"))
         )
     except Exception as e:
         return f"Не удалось получить погоду для '{city}': {str(e)}"
@@ -200,7 +214,7 @@ def tool_web_search(query: str) -> str:
     Открывает браузер и выполняет поиск в интернете по запросу пользователя.
     Параметр query: поисковый запрос.
     """
-    query = str(query or "").strip()
+    query = intent.strip_search_words(query)
     if not query:
         return "Не удалось выполнить поиск: пустой запрос."
     try:
@@ -523,7 +537,7 @@ OPENAI_TOOLS_SCHEMA = [
         "type": "function",
         "function": {
             "name": "tool_launch_app",
-            "description": "Запускает программу, игру или приложение (блокнот, браузер, хром, телеграм, steam, dota 2, discord, калькулятор и др.).",
+            "description": "Запускает программу, игру или приложение (блокнот, браузер, paint, телеграм, steam и др.) либо открывает параметры Windows (настройки, настройки звука).",
             "parameters": {
                 "type": "object",
                 "properties": {"app_name": {"type": "string", "description": "Название приложения"}},
@@ -567,7 +581,7 @@ OPENAI_TOOLS_SCHEMA = [
         "type": "function",
         "function": {
             "name": "tool_get_weather",
-            "description": "Возвращает текущую погоду в указанном городе.",
+            "description": "Возвращает погоду в указанном городе сейчас и прогноз на завтра.",
             "parameters": {
                 "type": "object",
                 "properties": {"city": {"type": "string", "description": "Название города"}},

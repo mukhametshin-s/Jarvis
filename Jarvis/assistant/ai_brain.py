@@ -1,6 +1,8 @@
 import json
 import os
 import re
+from datetime import datetime
+from functools import partial
 
 from config import load_settings
 from assistant.memory import memory_manager
@@ -16,6 +18,7 @@ def _clean_tts_text(text: str) -> str:
 OPENROUTER_TIMEOUT = 30.0
 OLLAMA_TIMEOUT = 180.0  # первый запрос 8B-модели грузит её в память
 CLIENT_MAX_RETRIES = 1
+OLLAMA_MAX_TOKENS = 1024  # с запасом: думающим моделям 300 токенов не хватало даже на начало ответа
 
 SYSTEM_PROMPT = """Ты — Пятница (Friday), персональный голосовой ассистент пользователя на компьютере Windows.
 Твоя цель — мгновенно и точно помогать пользователю: выполнять команды управления компьютером и отвечать на любые вопросы.
@@ -25,7 +28,8 @@ SYSTEM_PROMPT = """Ты — Пятница (Friday), персональный г
 1. Твои ответы произносятся вслух голосовым движком (TTS). Отвечай максимально кратко, живо и естественно (1-2 предложения).
 2. НЕ используй markdown-разметку (*, #, `, _), смайлики и списки — только чистый текст для озвучивания.
 3. Если запрос пользователя подразумевает действие на компьютере (открыть программу или сайт, закрыть, найти файл, найти в интернете, погода, убавить звук, скриншот, таймер, статус ПК и т.д.) — ОБЯЗАТЕЛЬНО вызывай соответствующий инструмент (tool).
-4. НИКОГДА не утверждай, что действие выполнено (открыла, запустила, нашла, закрыла, поставила, изменила звук и т.д.), если в этом же запросе НЕ был вызван инструмент и НЕ получено подтверждение успеха. Если инструмент вернул ошибку или не подходит — честно скажи об этом.
+4. На общие вопросы (наука, история, факты, советы, «как сделать», перевод, беседа) отвечай сама, своими знаниями. НЕ открывай для них поиск в браузере: пользователь ждёт ответ, а не вкладку.
+5. НИКОГДА не утверждай, что действие выполнено (открыла, запустила, нашла, закрыла, поставила, изменила звук и т.д.), если в этом же запросе НЕ был вызван инструмент и НЕ получено подтверждение успеха. Если инструмент вернул ошибку или не подходит — честно скажи об этом.
 """
 
 _ACTION_REQUEST_RE = re.compile(
@@ -78,14 +82,34 @@ FAKE_ACTION_FALLBACK = (
 )
 
 
+# Чистые вопросы на знания: инструменты не нужны. Маленькие модели иначе открывают поиск вместо ответа,
+# а описание всех инструментов заметно замедляет ответ на компьютере без видеокарты.
+_KNOWLEDGE_RE = re.compile(
+    r"^(?:а |и |ну )?(?:почему|зачем|отчего|что такое|что значит|что означает|кто такой|кто такая|кто такие|"
+    r"кто (?:написал|придумал|изобрел|открыл|построил|снял|основал)|объясни|расскажи (?:о|об|про|анекдот|сказку|шутку)|"
+    r"как переводится|в чем (?:разница|смысл)|сколько (?:планет|стран|людей|континентов|океанов))\b"
+)
+_NEEDS_TOOL_RE = re.compile(
+    r"погод|температур|прогноз|курс|новост|компьютер|ноутбук|процессор|памят|диск|заряд|батаре|файл|папк|"
+    r"задач|дела\b|таймер|\bмо[йяеи]|\bмен[яе]|\bмне\b|\bмной|сегодня|сейчас|завтра|найди|открой"
+)
+
+
+def is_knowledge_question(text: str) -> bool:
+    lowered = " ".join(str(text or "").lower().replace("ё", "е").split())
+    return bool(_KNOWLEDGE_RE.match(lowered)) and not _NEEDS_TOOL_RE.search(lowered)
+
+
 class UniversalAIBrain:
     """Универсальный мозг ассистента с поддержкой Gemini, OpenRouter и Ollama."""
 
     def __init__(self):
         self.max_history = 10
+        self.last_error = ""  # почему нет ответа — эту причину услышит пользователь
 
     def _get_system_prompt(self) -> str:
-        return SYSTEM_PROMPT + memory_manager.get_system_prompt_context()
+        now = datetime.now().strftime("%d.%m.%Y, %H:%M")
+        return f"{SYSTEM_PROMPT}Сейчас {now}.\n" + memory_manager.get_system_prompt_context()
 
     def _build_openai_messages(self, user_text: str) -> list:
         """Собирает системный промпт с долгосрочной памятью + скользящую краткосрочную историю."""
@@ -116,18 +140,19 @@ class UniversalAIBrain:
         return results
 
     def _process_openai_compatible(self, client, model: str, user_text: str, max_tokens: int, save_history: bool,
-                                   no_think: bool = False):
+                                   no_think: bool = False, create=None):
+        create = create or client.chat.completions.create
         messages = self._build_openai_messages(user_text)
         if no_think:
             # Qwen3: отключаем длинные рассуждения, иначе они съедают лимит токенов.
             messages[0]["content"] += "\n/no_think"
-        resp = client.chat.completions.create(
+        tools = {} if is_knowledge_question(user_text) else {"tools": OPENAI_TOOLS_SCHEMA, "tool_choice": "auto"}
+        resp = create(
             model=model,
             messages=messages,
-            tools=OPENAI_TOOLS_SCHEMA,
-            tool_choice="auto",
             temperature=0.7,
             max_tokens=max_tokens,
+            **tools,
         )
         choices = getattr(resp, "choices", None) or []
         if not choices:
@@ -145,7 +170,7 @@ class UniversalAIBrain:
                     "content": tr["content"],
                 })
             try:
-                followup = client.chat.completions.create(
+                followup = create(
                     model=model,
                     messages=messages,
                     max_tokens=max_tokens,
@@ -172,6 +197,11 @@ class UniversalAIBrain:
             print(f"⚠️ Перехвачен ответ без вызова инструмента на '{user_text}': {clean_text}")
             clean_text = FAKE_ACTION_FALLBACK
 
+        if not clean_text:
+            # Пустой ответ в историю не пишем: иначе модель потом отвечает сразу на все старые вопросы.
+            self.last_error = f"Модель {model} вернула пустой ответ. Попробуйте спросить ещё раз."
+            return None
+
         if save_history:
             memory_manager.add_message("user", user_text)
             memory_manager.add_message("assistant", clean_text)
@@ -180,12 +210,17 @@ class UniversalAIBrain:
     def _process_with_gemini(self, user_text: str, settings: dict, save_history: bool = True):
         from assistant.gemini_ai import gemini_brain
         if gemini_brain.is_available():
-            return gemini_brain.process(user_text, save_history=save_history)
+            answer = gemini_brain.process(user_text, save_history=save_history)
+            if not answer:
+                self.last_error = "Gemini не ответила. Проверьте интернет и ключ в настройках."
+            return answer
+        self.last_error = "Для Gemini нужен ключ. Укажите его в настройках."
         return None
 
     def _process_with_openrouter(self, user_text: str, settings: dict, save_history: bool = True):
         api_key = (settings.get("openrouter_api_key") or "").strip() or os.environ.get("OPENROUTER_API_KEY", "").strip()
         if not api_key:
+            self.last_error = "Для OpenRouter нужен ключ. Укажите его в настройках."
             return None
 
         from openai import OpenAI
@@ -206,6 +241,7 @@ class UniversalAIBrain:
                                                        save_history=save_history)
         except Exception as e:
             print(f"⚠️ Ошибка OpenRouter: {e}")
+            self.last_error = "OpenRouter не ответил. Проверьте интернет и ключ в настройках."
             return None
 
     def _process_with_ollama(self, user_text: str, settings: dict, save_history: bool = True):
@@ -215,11 +251,22 @@ class UniversalAIBrain:
         model = settings.get("ollama_model", "qwen3:8b")
         # Сервер Ollama запускается автоматически, если он локальный и ещё не работает.
         if not ollama_manager.ensure_running(url):
-            print("⚠️ Ollama недоступна:", ollama_manager.last_error() or "не найдена или не запустилась.")
+            reason = ollama_manager.last_error() or "не найдена или не запустилась."
+            print("⚠️ Ollama недоступна:", reason)
+            self.last_error = (
+                "Ollama не установлена. Скачайте её с сайта ollama.com."
+                if "не найдена" in reason
+                else "Ollama не отвечает. Запустите её или проверьте адрес в настройках."
+            )
             return None
-        if not ollama_manager.has_model(url, model):
-            print(f"⚠️ Модель {model} не установлена. Выполните в PowerShell: ollama pull {model}")
+        wanted, model = model, ollama_manager.pick_model(url, model)
+        if not model:
+            print(f"⚠️ В Ollama нет моделей. Выполните в PowerShell: ollama pull {wanted or 'qwen3:8b'}")
+            self.last_error = (f"В Ollama не установлена ни одна модель. "
+                               f"Выполните в PowerShell команду ollama pull {wanted or 'qwen3:8b'}.")
             return None
+        if model != wanted:
+            print(f"ℹ️ Модель {wanted} не установлена, отвечает {model}.")
         # Первый запрос 8B-модели грузит её в память, поэтому таймаут увеличен.
         http_client = None
         client_entered = False
@@ -230,13 +277,19 @@ class UniversalAIBrain:
             if http_client is not None:
                 extra["http_client"] = http_client
             with OpenAI(base_url=url, api_key="ollama", timeout=OLLAMA_TIMEOUT,
-                        max_retries=CLIENT_MAX_RETRIES, **extra) as client:
+                        max_retries=0, **extra) as client:
                 client_entered = True
-                return self._process_openai_compatible(client, model, user_text, max_tokens=300,
+                return self._process_openai_compatible(client, model, user_text, max_tokens=OLLAMA_MAX_TOKENS,
                                                        save_history=save_history,
-                                                       no_think=ollama_manager.is_qwen3(model))
+                                                       no_think=ollama_manager.is_qwen3(model),
+                                                       create=partial(ollama_manager.create_chat, client))
         except Exception as e:
-            print(f"⚠️ Ошибка Ollama (проверьте, запущена ли программа Ollama): {e}")
+            print(f"⚠️ Ошибка Ollama (модель {model}): {e}")
+            self.last_error = (
+                f"Модель {model} не успела ответить. Выберите в настройках более быструю, например qwen2.5:3b."
+                if "timeout" in type(e).__name__.lower()
+                else f"Ollama вернула ошибку для модели {model}. Проверьте её кнопкой в настройках."
+            )
             return None
         finally:
             if http_client is not None and not client_entered:
@@ -247,6 +300,7 @@ class UniversalAIBrain:
 
     def process(self, user_text: str, save_history: bool = True) -> str:
         """Главная точка входа обработки запроса с поддержкой авто-выбора и fallback."""
+        self.last_error = ""
         settings = load_settings()
         provider = settings.get("ai_provider", "auto").lower()
 
@@ -262,6 +316,7 @@ class UniversalAIBrain:
                 result = providers[name](user_text, settings, save_history=save_history)
             except Exception as exc:
                 print(f"Ошибка подключения {name}: {exc}")
+                self.last_error = "Нейросеть не ответила. Проверьте её в настройках."
                 continue
             if result:
                 return result

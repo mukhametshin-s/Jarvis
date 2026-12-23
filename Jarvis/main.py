@@ -12,7 +12,7 @@ from assistant.speech import (
     error_sound,
     shutdown_sound
 )
-from assistant.brain import route_command
+from assistant.brain import no_answer_message, route_command
 from assistant.commands import (
     get_help_for_topic,
     shutdown_windows,
@@ -220,7 +220,7 @@ def main():
                             continue
 
                         error_sound()
-                        speak("Я пока не умею это делать.", block=False)
+                        speak(no_answer_message(), block=False)
                         command = None
                         timeout_budget = get_active_timeout()
                         deadline = time.monotonic() + timeout_budget

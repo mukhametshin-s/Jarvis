@@ -150,7 +150,7 @@ class AppLaunchVerificationFixes(unittest.TestCase):
         with patch.object(commands, 'launch_app', return_value=True) as launch:
             res = commands.handle_command('пожалуйста открой блокнот')
         launch.assert_called_once_with('блокнот')
-        self.assertEqual(res, 'Открываю блокнот.')
+        self.assertEqual(res, 'Открываю Блокнот.')
 
         with patch.object(commands, 'launch_app', return_value=False), \
                 patch.object(commands, 'open_url', return_value=True) as open_url:
@@ -272,11 +272,10 @@ class HonestExecutionAndAntiHallucinationFixes(unittest.TestCase):
         gb.client = MagicMock()
         gb.chat = MagicMock()
 
-        # Пустой ответ без вызовов инструментов — честная ошибка, а не «Команда выполнена.»
+        # Пустой ответ без вызовов инструментов — None: отвечает следующий провайдер, а не «Команда выполнена.»
         gb.chat.send_message.return_value = MagicMock(text='', automatic_function_calling_history=[])
         res = gb.process('открой телеграм', save_history=False)
-        self.assertNotEqual(res, 'Команда выполнена.')
-        self.assertIn('Не удалось', res)
+        self.assertIsNone(res)
 
         # Галлюцинация без вызова инструмента перехватывается.
         gb.chat.send_message.return_value = MagicMock(text='Открываю браузер!', automatic_function_calling_history=[])

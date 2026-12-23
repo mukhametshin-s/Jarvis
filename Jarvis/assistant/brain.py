@@ -1,7 +1,17 @@
+import re
 from datetime import datetime
 from config import load_settings, plural
 from assistant.ai_brain import ai_brain
 from assistant.commands import handle_command
+
+
+WEEKDAYS = ("понедельник", "вторник", "среда", "четверг", "пятница", "суббота", "воскресенье")
+MONTHS = ("января", "февраля", "марта", "апреля", "мая", "июня", "июля", "августа", "сентября", "октября",
+          "ноября", "декабря")
+_DATE_RE = re.compile(
+    r"(?:скажи |а )?(?:какое|какой|какая) (?:сегодня|сейчас) (?:число|день(?: недели)?|дата)"
+    r"|(?:какое|какой) (?:число|день(?: недели)?) (?:сегодня|сейчас)|сегодняшняя дата|какой год|какой сейчас год"
+)
 
 
 def route_command(text):
@@ -12,6 +22,13 @@ def route_command(text):
     # Служебные ответы принимаем только от локального обработчика.
     if reply not in ('__HELP_TOPICS__', '__CONFIRM_SHUTDOWN__', '__CONFIRM_RESTART__'):
         return reply
+
+
+def no_answer_message():
+    """Что сказать, когда route_command вернул None: настоящая причина, а не общее «не умею»."""
+    if not load_settings().get("ai_enabled", True):
+        return "Такой команды я не знаю, а нейросеть отключена в настройках."
+    return ai_brain.last_error or "Я пока не умею это делать."
 
 
 def get_response(text, save_history: bool = True):
@@ -71,6 +88,11 @@ def get_response(text, save_history: bool = True):
 
         minutes_text = f"{minutes} {plural(minutes, 'минута', 'минуты', 'минут')}"
         return f"Сейчас {hours_text} {minutes_text}."
+
+    # Дату нейросеть не знает и выдумывает, поэтому отвечаем сами.
+    if _DATE_RE.fullmatch(text_clean):
+        now = datetime.now()
+        return f"Сегодня {WEEKDAYS[now.weekday()]}, {now.day} {MONTHS[now.month - 1]} {now.year} года."
 
     if settings.get("ai_enabled", True):
         return ai_brain.process(text, save_history=save_history)

@@ -96,6 +96,83 @@ def has_model(openai_url: str, model: str) -> bool:
     return wanted in names
 
 
+# Модели, которые умеют вызывать инструменты и хорошо говорят по-русски, — в порядке предпочтения.
+_PREFERRED_FAMILIES = ("qwen3", "qwen2.5", "llama3.1", "llama3.2", "llama3.3", "mistral", "gemma3", "gemma2", "llama3")
+_NOT_CHAT_RE = re.compile(r"embed|bge-|minilm|rerank|whisper|ocr", re.IGNORECASE)
+
+
+# Эти модели рассуждают всегда: если рассуждения «отключить», они попадают прямо в текст ответа.
+_THINKING_ONLY_RE = re.compile(r"(?:^|/)qwen3:4b(?:$|-q)|thinking|gpt-oss", re.IGNORECASE)
+THINKING_MAX_TOKENS = 4096
+
+_NO_TOOLS_NOTE = (
+    "\nСейчас у тебя НЕТ доступа к интернету, погоде, файлам и управлению компьютером. "
+    "Если для ответа нужны свежие данные или действие на компьютере, честно скажи, что не можешь, и ничего не выдумывай."
+)
+
+
+def is_thinking_only(model: str) -> bool:
+    return bool(_THINKING_ONLY_RE.search(model or ""))
+
+
+def _without_tools(request: dict) -> None:
+    """Убирает инструменты и предупреждает об этом модель: иначе она выдумывает погоду и новости."""
+    request.pop("tools", None)
+    request.pop("tool_choice", None)
+    messages = list(request.get("messages") or [])
+    if messages and isinstance(messages[0], dict) and messages[0].get("role") == "system":
+        messages[0] = {**messages[0], "content": messages[0]["content"] + _NO_TOOLS_NOTE}
+        request["messages"] = messages
+
+
+def pick_model(openai_url: str, wanted: str):
+    """Модель, которой можно ответить: выбранная в настройках или, если её нет, лучшая из установленных.
+
+    None — на сервере нет ни одной подходящей модели.
+    """
+    wanted = (wanted or "").strip()
+    if has_model(openai_url, wanted):
+        return wanted
+    models = [name for name in installed_models(openai_url) if name and not _NOT_CHAT_RE.search(name)]
+    models.sort(key=is_thinking_only)  # «думающие» — в последнюю очередь: голосом их слишком долго ждать
+    families = [wanted.split(":")[0].lower()] if wanted else []
+    for family in (*families, *_PREFERRED_FAMILIES):
+        for name in models:
+            if is_thinking_only(name) and len(models) > 1:
+                continue
+            if name.lower().split("/")[-1].split(":")[0] == family.split("/")[-1]:
+                return name
+    return models[0] if models else None
+
+
+def create_chat(client, **request):
+    """Запрос к Ollama без размышлений вслух; лишнее для этой модели или версии сервера убирается.
+
+    Рассуждения (qwen3, deepseek-r1 и др.) съедали весь лимит токенов, и ответ приходил пустым.
+    Старые версии Ollama не знают reasoning_effort=none, а часть моделей (gemma3) не умеет
+    вызывать инструменты: в обоих случаях сервер отвечает 400, и мы повторяем запрос проще.
+    """
+    if is_thinking_only(request.get("model", "")):
+        request["max_tokens"] = max(request.get("max_tokens") or 0, THINKING_MAX_TOKENS)
+    else:
+        request.setdefault("extra_body", {"reasoning_effort": "none"})
+    for _ in range(3):
+        try:
+            return client.chat.completions.create(**request)
+        except Exception as error:
+            if getattr(error, "status_code", None) != 400:
+                raise
+            text = str(error).lower()
+            if "tools" in request and "tool" in text:
+                print("ℹ️ Модель не умеет вызывать инструменты, отвечаю без них.")
+                _without_tools(request)
+            elif "extra_body" in request and ("reasoning" in text or "think" in text):
+                request.pop("extra_body")
+            else:
+                raise
+    return client.chat.completions.create(**request)
+
+
 def find_executable():
     """Ищет ollama.exe в PATH и в стандартных местах установки Windows."""
     found = shutil.which("ollama")
@@ -359,8 +436,11 @@ def warm_up_async(settings: dict) -> None:
         try:
             if ensure_running(url):
                 model = settings.get("ollama_model", "")
-                if model and not has_model(url, model):
-                    print(f"⚠️ Модель {model} не установлена. Выполните: ollama pull {model}")
+                picked = pick_model(url, model)
+                if not picked:
+                    print(f"⚠️ В Ollama нет моделей. Выполните: ollama pull {model or 'qwen3:8b'}")
+                elif picked != model:
+                    print(f"⚠️ Модель {model} не установлена, отвечать будет {picked}.")
         except Exception as exc:
             print(f"⚠️ Автозапуск Ollama: {exc}")
 

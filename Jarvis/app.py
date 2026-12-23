@@ -34,7 +34,7 @@ from assistant.speech import (
     error_sound,
     shutdown_sound
 )
-from assistant.brain import route_command
+from assistant.brain import no_answer_message, route_command
 from assistant.commands import (
     get_help_topics_text,
     get_help_for_topic,
@@ -568,12 +568,13 @@ def _process_command(command: str, is_voice: bool = False):
                 update_ui_state("speaking", msg)
                 set_ui_dialog("ПЯТНИЦА ⚡", msg)
                 speak(msg, block=True)
-                if action == "shutdown":
-                    shutdown_windows()
-                else:
-                    restart_windows()
-                return
-            msg = "Отмена."
+                if shutdown_windows() if action == "shutdown" else restart_windows():
+                    return
+                # Команда не сработала: честно говорим об этом и возвращаем сферу в ожидание.
+                error_sound()
+                msg = "Не удалось выключить компьютер." if action == "shutdown" else "Не удалось перезагрузить компьютер."
+            else:
+                msg = "Отмена."
             update_ui_state("speaking", msg)
             set_ui_dialog("ПЯТНИЦА ⚡", msg)
             speak(msg, block=True)
@@ -603,7 +604,7 @@ def _process_command(command: str, is_voice: bool = False):
         speak(response, block=True)
     else:
         error_sound()
-        msg = "Я пока не умею это делать."
+        msg = no_answer_message()
         update_ui_state("speaking", msg)
         set_ui_dialog("ПЯТНИЦА ⚡", msg)
         speak(msg, block=True)

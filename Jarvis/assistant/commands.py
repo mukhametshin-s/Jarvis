@@ -1,3 +1,4 @@
+from assistant import intent
 from assistant.app_launcher import launch_from_start_menu
 from assistant.app_closer import (
     close_app_window,
@@ -907,7 +908,39 @@ def shutil_which(name):
         return None
 
 
+def _shell_open(target):
+    """Открывает ms-settings:, shell:… или файл через ShellExecute. True только без ошибки."""
+    if not hasattr(os, "startfile"):
+        return False
+    scheme = target.split(":", 1)[0]
+    # Для незарегистрированного протокола Windows показывает окно «Найти приложение» без ошибки.
+    if len(scheme) > 1 and scheme != "shell" and ":" in target and not _protocol_registered(scheme):
+        return False
+    try:
+        os.startfile(target)
+        return True
+    except OSError as error:
+        print(f"Не удалось открыть {target}: {error}")
+        return False
+
+
+def _launch_known_app(app):
+    """Запускает приложение из каталога intent.APPS: команда Windows, затем протокол."""
+    for exe in app.exes:
+        path = shutil_which(exe) or _find_in_app_paths(exe + ".exe")
+        # taskmgr и подобные требуют повышения прав: CreateProcess отказывает, ShellExecute — нет.
+        if path and (_spawn_and_verify([path]) or _shell_open(path)):
+            return True
+    return any(_shell_open(uri) for uri in app.uris)
+
+
 def launch_app(app_name):
+
+    known = intent.resolve_app(app_name)
+    if known is not None:
+        if _launch_known_app(known):
+            return True
+        app_name = known.key
 
     normalized = normalize_text(
         app_name
@@ -979,27 +1012,27 @@ def launch_app(app_name):
 
         return False
 
-def launch_unknown_app(app_name):
 
-    # Сначала пробуем старый механизм запуска.
+
+def open_application(app_name):
+    """
+    Общий путь запуска для голосовых команд и инструментов ИИ.
+    Возвращает (статус, название, варианты): launched / ambiguous / error / not_found.
+    """
+    known = intent.resolve_app(app_name)
     if launch_app(app_name):
-        return "launched", app_name
+        return "launched", known.name if known else app_name, []
+    if known is None:
+        return launch_from_start_menu(intent.clean_target(app_name) or app_name)
+    # Для известного приложения подходит только точное название: «параметры» не должны
+    # открыть случайный ярлык «Языковые параметры».
+    for title in known.shortcuts or (known.key,):
+        status, _, _ = launch_from_start_menu(title, min_score=80)
+        if status in ("launched", "error"):
+            return status, known.name, []
+    return "not_found", known.name, []
 
-    # Затем ищем приложение в меню Пуск.
-    status, name, alternatives = launch_from_start_menu(
-        app_name
-    )
 
-    if status == "launched":
-        return "launched", name
-
-    if status == "ambiguous":
-        return "ambiguous", alternatives
-
-    if status == "error":
-        return "error", app_name
-
-    return "not_found", app_name
 # =========================================================
 # WINDOWS ОКНА
 # =========================================================
@@ -1228,9 +1261,45 @@ KNOWN_SITES = {
     "телеграм веб": "https://web.telegram.org/",
     "яндекс музыка": "https://music.yandex.ru/",
     "яндекс музыку": "https://music.yandex.ru/",
+    "ютьюб": "https://www.youtube.com/",
+    "вайлдберис": "https://www.wildberries.ru/",
+    "валдберис": "https://www.wildberries.ru/",
+    "яндекс карты": "https://yandex.ru/maps/",
+    "гугл карты": "https://www.google.com/maps",
+    "гугл переводчик": "https://translate.google.com/",
+    "яндекс переводчик": "https://translate.yandex.ru/",
+    "переводчик": "https://translate.yandex.ru/",
+    "яндекс маркет": "https://market.yandex.ru/",
+    "яндекс диск": "https://disk.yandex.ru/",
+    "гмейл": "https://mail.google.com/",
+    "gmail": "https://mail.google.com/",
+    "гмаил": "https://mail.google.com/",
+    "гмейл": "https://mail.google.com/",
+    "джимейл": "https://mail.google.com/",
+    "твич": "https://www.twitch.tv/",
+    "twitch": "https://www.twitch.tv/",
+    "кинопоиск": "https://www.kinopoisk.ru/",
+    "рутуб": "https://rutube.ru/",
+    "rutube": "https://rutube.ru/",
+    "госуслуги": "https://www.gosuslugi.ru/",
+    "хабр": "https://habr.com/",
+    "habr": "https://habr.com/",
+    "реддит": "https://www.reddit.com/",
+    "reddit": "https://www.reddit.com/",
+    "чат гпт": "https://chatgpt.com/",
+    "chatgpt": "https://chatgpt.com/",
 }
 
 _DOMAIN_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+(?:/[^\s]*)?$", re.IGNORECASE)
+
+
+_SITE_STEMS = {intent.site_stem(name): url for name, url in KNOWN_SITES.items()}
+
+
+def known_site(name):
+    """Адрес популярного сайта по названию в любом падеже: «википедия», «википедию», «на википедии»."""
+    name = normalize_text(name)
+    return KNOWN_SITES.get(name) or _SITE_STEMS.get(intent.site_stem(name))
 
 
 def resolve_website_url(name_or_url):
@@ -1239,8 +1308,9 @@ def resolve_website_url(name_or_url):
     if not raw:
         return None
     normalized = normalize_text(raw)
-    if normalized in KNOWN_SITES:
-        return KNOWN_SITES[normalized]
+    known = known_site(normalized)
+    if known:
+        return known
     candidate = raw
     if "://" not in candidate:
         if not _DOMAIN_RE.match(candidate):
@@ -1492,7 +1562,7 @@ def extract_math_expression(text):
     # Только в начале фразы: «сколько осталось» или «сколько времени»
     # не должны превращаться в вычисление.
     trigger = re.match(
-        r"(сколько будет|посчитай|вычисли)\b",
+        r"(сколько будет|сколько(?= \d+(?:[.,]\d+)? ?(?:%|процент))|посчитай|вычисли)\b",
         text
     )
 
@@ -1550,6 +1620,11 @@ def extract_math_expression(text):
         r"(\1 / 100) * \2",
         expression
     )
+
+    # Посторонние слова значат, что это вопрос, а не пример:
+    # «сколько будет стоить айфон 15-16» не должно превращаться в «-1».
+    if re.search(r"[a-zа-я]{2,}", re.sub(r"\b(?:сколько|будет|мне|это|рублей|рубля|и)\b", "", expression)):
+        return None
 
     expression = re.sub(
         r"[^0-9+\-*/().%\s]",
@@ -1883,6 +1958,9 @@ HELP_TOPICS = {
     ],
 
     "приложения": [
+        "Открой настройки",
+        "Открой настройки звука",
+        "Открой пеинт",
         "Открой Яндекс Браузер",
         "Открой Telegram",
         "Открой Steam",
@@ -1932,9 +2010,9 @@ HELP_TOPICS = {
     ],
 
     "файлы": [
-        "Найди мой проект по Python",
-        "Найди пятница",
-        "Найди презентацию"
+        "Найди мой проект",
+        "Найди файл презентация",
+        "Найди отчёт на компьютере"
     ],
 
     "скриншоты": [
@@ -1943,9 +2021,9 @@ HELP_TOPICS = {
     ],
 
     "интернет": [
-        "Найди Python 3.14",
-        "Поищи в Google погоду",
-        "Открой YouTube"
+        "Найди в браузере рецепт борща",
+        "Открой википедию",
+        "Найди на ютубе уроки Python"
     ]
 }
 
@@ -2017,6 +2095,12 @@ def get_process_names_for_app(
         return KNOWN_PROCESSES[
             normalized
         ]
+
+    known = intent.resolve_app(app_name)
+
+    if known is not None and known.processes:
+
+        return list(KNOWN_PROCESSES.get(known.key, known.processes))
 
     aliases = APP_ALIASES.get(
         normalized,
@@ -2249,6 +2333,21 @@ def youtube_search(query):
     )
 
 
+SEARCH_URLS = {
+    "yandex": "https://yandex.ru/search/?text=",
+    "wikipedia": "https://ru.wikipedia.org/w/index.php?search=",
+}
+
+
+def web_search(query, place=""):
+    """Поиск в названном сервисе; если он не назван — в Google."""
+    if place == "youtube":
+        return youtube_search(query)
+    if place in SEARCH_URLS:
+        return open_url(SEARCH_URLS[place] + quote_plus(query))
+    return google_search(query)
+
+
 def open_youtube():
 
     return open_url(
@@ -2260,10 +2359,186 @@ def open_youtube():
 # ГЛАВНЫЙ ОБРАБОТЧИК
 # =========================================================
 
+_COMPUTER = r"(?:компьютер|комп|пк|ноутбук|ноут|виндовс|виндоус|винду|windows|систему)"
+_LOCK_RE = re.compile(rf"(?:заблокируй|заблокировать|блокируй)\s+(?:{_COMPUTER}|экран)")
+_SHUTDOWN_RE = re.compile(rf"(?:выключи|выключить|отключи)\s+{_COMPUTER}")
+_RESTART_RE = re.compile(rf"(?:перезагрузи|перезагрузить|перезапусти)\s+{_COMPUTER}")
+
+_YOUTUBE_HOME = "https://www.youtube.com/"
+# «найди main.py» — это файл, а не сайт: в поиске доменом считаются только обычные зоны.
+_SEARCH_DOMAIN_RE = re.compile(r"[a-z0-9.-]+\.(?:ru|com|org|net|io|dev|su|info|tv|ai|app|by|kz|me)", re.I)
+
+
+def _open_known_site(name, reply):
+
+    """Открывает известный сайт или домен. None — такого сайта в списке нет."""
+
+    url = known_site(name) or resolve_website_url(name)
+
+    if not url:
+
+        return None
+
+    if open_youtube() if url == _YOUTUBE_HOME else open_url(url):
+
+        return reply
+
+    return f"Не удалось открыть {name} в браузере."
+
+
+def _handle_search(command):
+
+    query = command.target
+    place = command.place
+
+    if not query:
+
+        site = {"youtube": "youtube", "wikipedia": "википедия", "google": "google", "yandex": "яндекс"}.get(place)
+
+        return _open_known_site(site, f"Открываю сайт {site}.") if site else "Что именно найти?"
+
+    if place == "files":
+
+        return format_file_search_results(query)
+
+    if place in ("", "web", "google", "yandex"):
+
+        name = re.sub(r"^сайт\s+", "", query)
+
+        if known_site(name) or _SEARCH_DOMAIN_RE.fullmatch(name):
+
+            spoken = re.sub(r"ию$", "ия", name)  # «сайт википедия», а не «сайт википедию»
+            return _open_known_site(name, f"Открываю сайт {spoken}.")
+
+    if not web_search(query, place):
+
+        return (
+            "Не удалось открыть YouTube в браузере."
+            if place == "youtube"
+            else "Не удалось открыть браузер для поиска."
+        )
+
+    where = {"youtube": " на YouTube", "wikipedia": " в Википедии", "yandex": " в Яндексе"}.get(place, "")
+
+    return f"Ищу {query}{where}."
+
+
+def _open_browser():
+
+    if launch_app("браузер"):
+
+        return "Открываю Яндекс Браузер."
+
+    if open_url("https://www.google.com/"):
+
+        return "Открываю браузер по умолчанию."
+
+    return "Не удалось открыть браузер."
+
+
+def _handle_open(command):
+
+    target = command.target
+
+    if not target:
+
+        if command.place in ("web", "google", "yandex"):
+
+            return _open_browser()
+
+        if command.place:
+
+            return _handle_search(command)
+
+        return "Не поняла, что открыть. Назовите приложение или сайт."
+
+    # «открой википедию в браузере», «включи котиков на ютубе».
+    if command.place:
+
+        return _handle_search(command)
+
+    if target.startswith("сайт "):
+
+        site = target[len("сайт "):].strip()
+        opened = _open_known_site(site, f"Открываю сайт {site}.")
+
+        if opened:
+
+            return opened
+
+        if google_search(site):
+
+            return f"Ищу сайт {site}."
+
+        return f"Не удалось открыть браузер для поиска {site}."
+
+    app = intent.resolve_app(target)
+
+    if app is intent.JARVIS_SETTINGS:
+
+        return "Настройки Jarvis открываются шестерёнкой в правом верхнем углу моего окна."
+
+    if app is not None and app.key == "браузер":
+
+        return _open_browser()
+
+    if app is None or known_site(target) and normalize_text(target) not in (app.key, *app.aliases):
+
+        opened = _open_known_site(target, f"Открываю {target}.")
+
+        if opened:
+
+            return opened
+
+    status, name, alternatives = open_application(target)
+
+    if status == "launched":
+
+        return f"Запускаю {name}." if app is not None and app.key == "дота 2" else f"Открываю {name}."
+
+    if status == "ambiguous":
+
+        return (
+            "Нашла несколько подходящих приложений: "
+            + ", ".join(alternatives)
+            + ". Уточните название."
+        )
+
+    if status == "error":
+
+        return f"Не удалось запустить {name or target}."
+
+    if app is not None:
+
+        return f"Не удалось открыть {app.name}: не нашла на этом компьютере."
+
+    # Незнакомое название: пусть разберётся ИИ («включи свет», «открой ту программу для рисования»).
+    return None
+
+
+def _handle_close(command):
+
+    app = intent.resolve_app(command.target)
+
+    if app is None or not app.processes:
+
+        return None
+
+    if any(is_blocked_process(name) for name in app.processes):
+
+        return f"Не могу закрыть {app.name}: это системный процесс Windows."
+
+    if close_app(app.key):
+
+        return f"Закрываю {app.name}."
+
+    return f"Приложение {app.name} сейчас не запущено."
+
+
 def handle_command(text):
 
     text = normalize_text(
-        text
+        intent.fix_keyboard_layout(text)
     )
 
     # =====================================================
@@ -2275,10 +2550,7 @@ def handle_command(text):
         or text.startswith("покажи команд")
         or "какие команды ты знаешь" in text
         or text == "что ты умеешь"
-        or (
-            "список" in text
-            and "команд" in text
-        )
+        or re.search(r"\bсписок (?:твоих |всех |голосовых |доступных )*команд$", text)
     ):
 
         return (
@@ -2331,8 +2603,8 @@ def handle_command(text):
             text
         )
         if (
-            "таймер" in text
-            or "засеки" in text
+            ("таймер" in text or "засеки" in text)
+            and not intent.is_question(text)
         )
         else None
     )
@@ -2455,6 +2727,10 @@ def handle_command(text):
     if text in [
         "громче",
         "сделай громче",
+        "погромче",
+        "сделай погромче",
+        "прибавь громкость",
+        "увеличь звук",
         "прибавь звук",
         "увеличь громкость"
     ]:
@@ -2466,6 +2742,10 @@ def handle_command(text):
     if text in [
         "тише",
         "сделай тише",
+        "потише",
+        "сделай потише",
+        "убавь громкость",
+        "уменьши звук",
         "убавь звук",
         "уменьши громкость"
     ]:
@@ -2539,8 +2819,11 @@ def handle_command(text):
         return get_today_tasks()
 
     if (
-        "что у меня завтра" in text
-        or "что завтра" in text
+        re.fullmatch(
+            r"(?:что|какие (?:дела|задачи|планы))(?: у меня)?(?: на)? завтра"
+            r"(?: по плану| запланировано| нужно сделать| делать)?",
+            text.rstrip("?")
+        )
     ):
 
         return get_tomorrow_tasks()
@@ -2563,42 +2846,6 @@ def handle_command(text):
 
         return complete_task(
             task.strip()
-        )
-
-    # =====================================================
-    # ПОИСК ФАЙЛОВ
-    # =====================================================
-
-    if (
-        text.startswith(
-            "найди мой "
-        )
-        or text.startswith(
-            "найди файл "
-        )
-        or text.startswith(
-            "найди проект "
-        )
-        or text.startswith(
-            "поищи файл "
-        )
-    ):
-
-        query = text
-
-        for prefix in [
-            "найди мой ",
-            "найди файл ",
-            "найди проект ",
-            "поищи файл "
-        ]:
-
-            if query.startswith(prefix):
-                query = query[len(prefix):]
-                break
-
-        return format_file_search_results(
-            query
         )
 
     # =====================================================
@@ -2663,419 +2910,39 @@ def handle_command(text):
             )
 
     # =====================================================
-    # ОТКРЫТИЕ ПРИЛОЖЕНИЙ
+    # ПИТАНИЕ (точное совпадение: «не выключай компьютер» — не команда)
     # =====================================================
 
-    clean_cmd = re.sub(r"^(?:пожалуйста\s+)+", "", text)
-    clean_cmd = re.sub(r"(?:\s+пожалуйста)+$", "", clean_cmd).strip()
+    phrase = intent.clean_phrase(text)
 
-    if clean_cmd in [
-        "открой браузер",
-        "открой яндекс",
-        "открой яндекс браузер",
-        "запусти браузер",
-        "запусти яндекс",
-        "запусти яндекс браузер",
-    ]:
-
-        if launch_app(
-            "браузер"
-        ):
-
-            return (
-                "Открываю Яндекс Браузер."
-            )
-
-        if open_url(
-            "https://www.google.com/"
-        ):
-
-            return (
-                "Не нашёл Яндекс Браузер. "
-                "Открыл браузер по умолчанию."
-            )
-
-        return (
-            "Не удалось открыть браузер."
-        )
-
-    # =====================================================
-    # DOTA 2
-    # =====================================================
-
-    if clean_cmd in [
-        "дота",
-        "дота 2",
-        "dota 2",
-        "dota2",
-        "открой dota 2",
-        "запусти dota 2",
-        "включи dota 2",
-        "открой доту 2",
-        "запусти доту 2",
-        "включи доту 2",
-        "открой доту",
-        "запусти доту",
-        "включи доту",
-    ]:
-
-        if launch_app(
-            "дота 2"
-        ):
-
-            return (
-                "Запускаю Dota 2."
-            )
-
-        return (
-            "Не смог запустить Dota 2."
-        )
-
-    for app_name in [
-        "телеграм",
-        "telegram",
-        "стим",
-        "steam",
-        "дискорд",
-        "discord",
-        "вс код",
-        "visual studio code",
-        "vs code",
-    ]:
-
-        if clean_cmd in [
-            app_name,
-            f"открой {app_name}",
-            f"запусти {app_name}",
-            f"включи {app_name}",
-        ]:
-
-            launched = launch_app(app_name)
-
-            if not launched:
-                status, result, alternatives = launch_from_start_menu(app_name)
-                launched = status == "launched"
-
-            if launched:
-                readable = {
-                    "телеграм": "Telegram",
-                    "telegram": "Telegram",
-                    "стим": "Steam",
-                    "steam": "Steam",
-                    "дискорд": "Discord",
-                    "discord": "Discord",
-                    "вс код": "VS Code",
-                    "visual studio code": "VS Code",
-                    "vs code": "VS Code",
-                    "калькулятор": "калькулятор"
-                }.get(app_name, app_name)
-
-                return f"Открываю {readable}."
-
-            return f"Не смог открыть {app_name}."
-
-    # =====================================================
-    # ЗАКРЫТИЕ ПРИЛОЖЕНИЙ
-    # =====================================================
-
-    for app_name in [
-        "яндекс браузер",
-        "яндекс",
-        "браузер",
-        "телеграм",
-        "telegram",
-        "steam",
-        "стим",
-        "discord",
-        "дискорд",
-        "vs code",
-        "вс код",
-        "visual studio code",
-        "chrome",
-        "хром",
-        "edge",
-        "эдж",
-        "firefox",
-        "фаерфокс",
-        "файрфокс",
-        "блокнот",
-        "notepad",
-        "калькулятор",
-        "calculator",
-        "пейнт",
-        "paint",
-        "дота",
-        "дота 2",
-        "dota 2",
-        "dota2"
-    ]:
-
-        if clean_cmd in [
-            f"закрой {app_name}",
-            f"выключи {app_name}",
-        ]:
-
-            if close_app(
-                app_name
-            ):
-
-                readable = {
-
-                    "яндекс браузер": "Яндекс Браузер",
-                    "яндекс": "Яндекс Браузер",
-                    "браузер": "браузер",
-                    "телеграм": "Telegram",
-                    "telegram": "Telegram",
-                    "steam": "Steam",
-                    "стим": "Steam",
-                    "discord": "Discord",
-                    "дискорд": "Discord",
-                    "vs code": "VS Code",
-                    "вс код": "VS Code",
-                    "visual studio code": "VS Code",
-                    "chrome": "Google Chrome",
-                    "хром": "Google Chrome",
-                    "edge": "Microsoft Edge",
-                    "эдж": "Microsoft Edge",
-                    "firefox": "Firefox",
-                    "фаерфокс": "Firefox",
-                    "файрфокс": "Firefox",
-                    "блокнот": "Блокнот",
-                    "notepad": "Блокнот",
-                    "калькулятор": "Калькулятор",
-                    "calculator": "Калькулятор",
-                    "пейнт": "Paint",
-                    "paint": "Paint",
-                    "дота": "Dota 2",
-                    "дота 2": "Dota 2",
-                    "dota 2": "Dota 2",
-                    "dota2": "Dota 2"
-
-                }.get(
-                    app_name,
-                    app_name
-                )
-
-                return (
-                    f"Закрываю {readable}."
-                )
-
-            readable = {
-
-                "дота": "Dota 2",
-                "дота 2": "Dota 2",
-                "dota 2": "Dota 2",
-                "dota2": "Dota 2"
-
-            }.get(
-                app_name,
-                app_name
-            )
-
-            return (
-                f"{readable} сейчас не запущена."
-            )
-
-    # =====================================================
-    # WINDOWS
-    # =====================================================
-
-    if clean_cmd in [
-        "заблокируй компьютер",
-        "заблокируй виндовс",
-    ]:
+    if _LOCK_RE.fullmatch(phrase):
 
         if lock_windows():
+
             return "Блокирую компьютер."
+
         return "Не удалось заблокировать компьютер."
 
-    # =====================================================
-    # ВЫКЛЮЧЕНИЕ
-    # =====================================================
+    if _SHUTDOWN_RE.fullmatch(phrase):
 
-    if clean_cmd in [
-        "выключи компьютер",
-        "выключи пк",
-    ]:
+        return "__CONFIRM_SHUTDOWN__"
 
-        return (
-            "__CONFIRM_SHUTDOWN__"
-        )
+    if _RESTART_RE.fullmatch(phrase):
+
+        return "__CONFIRM_RESTART__"
 
     # =====================================================
-    # ПЕРЕЗАГРУЗКА
+    # ОТКРЫТЬ / ЗАКРЫТЬ / НАЙТИ
     # =====================================================
 
-    if clean_cmd in [
-        "перезагрузи компьютер",
-        "перезагрузи пк",
-    ]:
+    command = intent.parse(text)
 
-        return (
-            "__CONFIRM_RESTART__"
-        )
+    if command is None:
+        # Не команда — ответит ИИ.
+        return None
 
-    # =====================================================
-    # GOOGLE / ПОИСК В ИНТЕРНЕТЕ / САЙТЫ / YOUTUBE
-    # =====================================================
-
-    for yt_prefix in (
-        "найди на ютубе ",
-        "найди в ютубе ",
-        "поищи на ютубе ",
-        "поищи в ютубе ",
-        "найди на youtube ",
-        "поищи на youtube ",
-        "включи на ютубе ",
-    ):
-        if clean_cmd.startswith(yt_prefix):
-            query = clean_cmd[len(yt_prefix):].strip()
-            if query:
-                if youtube_search(query):
-                    return f"Ищу {query} на YouTube."
-                return "Не удалось открыть YouTube в браузере."
-
-    if clean_cmd.startswith("открой сайт "):
-        site = clean_cmd[len("открой сайт "):].strip()
-        target_url = resolve_website_url(site)
-        if target_url:
-            if open_url(target_url):
-                return f"Открываю сайт {site}."
-            return f"Не удалось открыть сайт {site}."
-        if site:
-            if google_search(site):
-                return f"Ищу сайт {site}."
-            return f"Не удалось открыть браузер для поиска {site}."
-
-    for web_prefix in (
-        "найди в интернете ",
-        "поищи в интернете ",
-        "найди в гугле ",
-        "поищи в гугле ",
-        "найди в google ",
-        "поищи в google ",
-        "загугли ",
-        "погугли ",
-    ):
-        if clean_cmd.startswith(web_prefix):
-            query = clean_cmd[len(web_prefix):].strip()
-            if query:
-                if google_search(query):
-                    return f"Ищу {query}."
-                return "Не удалось открыть браузер для поиска."
-
-    if (
-        text.startswith(
-            "найди "
-        )
-        and not re.search(
-            r"\bмой\b",
-            text
-        )
-    ):
-
-        query = text[
-            len("найди "):
-        ].strip()
-
-        if query:
-
-            if google_search(
-                query
-            ):
-
-                return (
-                    f"Ищу {query}."
-                )
-
-            return "Не удалось открыть браузер для поиска."
-
-    if text.startswith(
-        "поищи "
-    ):
-
-        query = text[
-            len("поищи "):
-        ].strip()
-
-        if query:
-
-            if google_search(
-                query
-            ):
-
-                return (
-                    f"Ищу {query}."
-                )
-
-            return "Не удалось открыть браузер для поиска."
-
-    # =====================================================
-    # YOUTUBE
-    # =====================================================
-
-    if clean_cmd in [
-        "открой youtube",
-        "открой ютуб",
-        "запусти youtube",
-        "запусти ютуб",
-    ]:
-
-        if open_youtube():
-            return "Открываю YouTube."
-        return "Не удалось открыть YouTube в браузере."
-
-    # =====================================================
-    # УНИВЕРСАЛЬНЫЙ ЗАПУСК ПРИЛОЖЕНИЙ И ИЗВЕСТНЫХ САЙТОВ
-    # =====================================================
-
-
-    launch_prefixes = [
-        "\u043e\u0442\u043a\u0440\u043e\u0439 ",
-        "\u0437\u0430\u043f\u0443\u0441\u0442\u0438 ",
-        "\u0432\u043a\u043b\u044e\u0447\u0438 "
-    ]
-
-    for prefix in launch_prefixes:
-        if clean_cmd.startswith(prefix):
-            app_name = clean_cmd[len(prefix):].strip()
-
-            for ending in [
-                " \u043f\u043e\u0436\u0430\u043b\u0443\u0439\u0441\u0442\u0430",
-                " \u0434\u043b\u044f \u043c\u0435\u043d\u044f",
-                " \u043f\u0440\u0438\u043b\u043e\u0436\u0435\u043d\u0438\u0435"
-            ]:
-                if app_name.endswith(ending):
-                    app_name = app_name[:-len(ending)].strip()
-
-            if not app_name:
-                return "\u041d\u0435 \u043f\u043e\u043d\u044f\u043b, \u043a\u0430\u043a\u043e\u0435 \u043f\u0440\u0438\u043b\u043e\u0436\u0435\u043d\u0438\u0435 \u043e\u0442\u043a\u0440\u044b\u0442\u044c."
-
-            if launch_app(app_name):
-                return f"Открываю {app_name}."
-
-            site_url = resolve_website_url(app_name)
-            if site_url and app_name in KNOWN_SITES:
-                if open_url(site_url):
-                    return f"Открываю {app_name}."
-                return f"Не удалось открыть сайт {app_name}."
-
-            status, result, alternatives = launch_from_start_menu(app_name)
-
-            if status == "launched":
-                return f"\u041e\u0442\u043a\u0440\u044b\u0432\u0430\u044e {result}."
-
-            if status == "ambiguous":
-                return (
-                    "\u041d\u0430\u0448\u0451\u043b \u043d\u0435\u0441\u043a\u043e\u043b\u044c\u043a\u043e \u043f\u043e\u0434\u0445\u043e\u0434\u044f\u0449\u0438\u0445 \u043f\u0440\u0438\u043b\u043e\u0436\u0435\u043d\u0438\u0439: "
-                    + ", ".join(alternatives)
-                    + ". \u0423\u0442\u043e\u0447\u043d\u0438 \u043d\u0430\u0437\u0432\u0430\u043d\u0438\u0435."
-                )
-
-            if status == "error":
-                return f"\u041d\u0435 \u043f\u043e\u043b\u0443\u0447\u0438\u043b\u043e\u0441\u044c \u0437\u0430\u043f\u0443\u0441\u0442\u0438\u0442\u044c {app_name}."
-
-            # Не нашли такое приложение — передаём фразу ИИ («включи свет», «открой секрет»).
-            return None
-
-    return None
+    return {
+        "open": _handle_open,
+        "close": _handle_close,
+        "search": _handle_search,
+    }[command.kind](command)

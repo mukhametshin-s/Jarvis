@@ -210,9 +210,6 @@ def load_settings():
         ensure_config()
         return result
     result.update(settings)
-    # Прежняя модель по умолчанию заменена на qwen3:8b.
-    if result.get("ollama_model") == "qwen2.5:3b":
-        result["ollama_model"] = DEFAULT_SETTINGS["ollama_model"]
     for key, default in DEFAULT_SETTINGS.items():
         if default is not None and not _same_kind(result[key], default):
             result[key] = default

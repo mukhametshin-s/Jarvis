@@ -175,7 +175,9 @@ class GeminiBrain:
             tool_outputs = _extract_tool_responses(response)
             text = _clean_tts_text(response.text or "")
             if not text:
-                final_text = _clean_tts_text(" ".join(tool_outputs)) if tool_outputs else "Не удалось получить ответ от нейросети."
+                if not tool_outputs:
+                    return None  # пустой ответ: пусть попробует следующий провайдер
+                final_text = _clean_tts_text(" ".join(tool_outputs))
             elif tool_outputs:
                 failed = [out for out in tool_outputs if tool_result_failed(out)]
                 if failed and not response_has_honest_refusal(text):

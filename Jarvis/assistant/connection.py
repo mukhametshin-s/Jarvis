@@ -1,5 +1,6 @@
 """Одноразовая проверка модели без инструментов, памяти и записи настроек."""
 import os
+from functools import partial
 
 from config import load_settings
 
@@ -26,8 +27,9 @@ def _probe(name, model, key, url):
         from assistant import ollama_manager
         if not ollama_manager.ensure_running(url):
             raise ConnectionError(ollama_manager.last_error() or 'Ollama не запущена')
-        if not ollama_manager.has_model(url, model):
-            raise ModelNotInstalled(model)
+        wanted, model = model, ollama_manager.pick_model(url, model)
+        if not model:
+            raise ModelNotInstalled(wanted)
         timeout = 120  # первая загрузка 8B-модели в память может быть долгой
         if ollama_manager.is_qwen3(model):
             prompt += ' /no_think'
@@ -36,7 +38,8 @@ def _probe(name, model, key, url):
             extra['http_client'] = http_client
     base = 'https://openrouter.ai/api/v1' if name == 'openrouter' else url
     with OpenAI(base_url=base, api_key=key, timeout=timeout, max_retries=0, **extra) as client:
-        response = client.chat.completions.create(
+        create = partial(ollama_manager.create_chat, client) if name == 'ollama' else client.chat.completions.create
+        response = create(
             model=model, messages=[{'role': 'user', 'content': prompt}], max_tokens=256 if name == 'ollama' else 64)
         text = response.choices[0].message.content
         if name == 'ollama':
@@ -74,7 +77,13 @@ def check_connection(form=None):
         try:
             text = _probe(name, model, key, settings['ollama_url'])
             if text and text.strip():
-                return {'success': True, 'provider': name, 'message': f'{label} · {model}'}
+                message = f'{label} · {model}'
+                if name == 'ollama':
+                    from assistant.ollama_manager import pick_model
+                    used = pick_model(settings['ollama_url'], model) or model
+                    if used != model:
+                        message = f'{label} · {used} (модель {model} не установлена)'
+                return {'success': True, 'provider': name, 'message': message}
             errors.append(f'{label}: пустой ответ модели.')
         except ImportError:
             errors.append(f'{label}: установите зависимости из requirements.txt.')

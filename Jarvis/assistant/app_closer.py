@@ -4,6 +4,8 @@ import re
 
 import psutil
 
+from assistant import intent
+
 
 WM_CLOSE = 0x0010
 
@@ -77,6 +79,11 @@ def get_process_names(app_name):
 
     if query in APP_PROCESSES:
         return set(APP_PROCESSES[query])
+
+    # Русские названия, синонимы и опечатки: «телеграм», «пеинт», «хром».
+    app = intent.resolve_app(app_name)
+    if app and app.processes:
+        return {normalize_name(name) for name in app.processes}
 
     return {query} if query else set()
 
