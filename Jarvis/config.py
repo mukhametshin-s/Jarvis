@@ -139,7 +139,9 @@ DEFAULT_SETTINGS = {
     "microphone_index": None,
     "phrase_time_limit": 15,
     "listen_timeout": 30,
-    "active_timeout": 30,
+    # Сколько секунд после активации/последней команды ждать следующего запроса.
+    # По истечении — спящий режим и ожидание слова активации снова.
+    "active_timeout": 15,
     "speech_rate": 210,
     "voice_profile": "jarvis",
     "wake_word": "Пятница",
@@ -148,8 +150,10 @@ DEFAULT_SETTINGS = {
     "error_sound": True,
     "shutdown_sound": True,
     "voice_responses": True,
-    # Ждать слово активации в фоне. Для этого микрофон включён постоянно, поэтому по умолчанию выключено.
-    "wake_word_listening": False,
+    # Ждать слово активации в фоне — основной способ пробуждения, по умолчанию включён.
+    # Фоновый режим слушает только слово активации и ничего не выполняет без него;
+    # можно выключить в настройках, тогда останется только клик по сфере.
+    "wake_word_listening": True,
     "ai_enabled": True,
     "ai_provider": "auto",
     "gemini_enabled": True,

@@ -1,4 +1,4 @@
-"""Регрессии 1.2.4–1.2.5: скорость команд, выключение микрофона, таймауты, спокойная сфера, точность ответов."""
+"""Регрессии 1.2.4–1.2.6: скорость команд, выключение микрофона, таймауты, спокойная сфера, точность ответов."""
 import re
 import threading
 import time
@@ -42,7 +42,7 @@ class StopWords(unittest.TestCase):
 
 
 class MicrophoneOff(unittest.TestCase):
-    """После команды микрофон закрыт, пока пользователь сам не включит его снова."""
+    """Сон и сессия: пробуждение по слову, продолжение до «остановись»/тишины."""
 
     def setUp(self):
         stack = windows_stubs()
@@ -87,57 +87,67 @@ class MicrophoneOff(unittest.TestCase):
     def last_state(self):
         return self.app.update_ui_state.call_args.args
 
-    def test_microphone_is_closed_until_activation(self):
-        self.run_session()
-        self.assertEqual(self.heard, [])
-        self.assertEqual(self.last_state()[0], 'muted')
+    def test_wake_word_and_session_defaults(self):
+        self.assertIs(config.DEFAULT_SETTINGS['wake_word_listening'], True)
+        self.assertEqual(config.DEFAULT_SETTINGS['active_timeout'], 15)
+        self.assertEqual(self.app.DEFAULT_ACTIVE_TIMEOUT, 15)
+        self.assertTrue(self.app.wake_listening())
 
-    def test_one_click_listens_to_one_command(self):
-        self.phrases = ['открой википедию', 'это уже никто не должен услышать']
-        self.app.JarvisJsApi().on_sphere_clicked()
+    def test_sleeping_listens_for_wake_word_without_click(self):
+        self.run_session()
+        self.assertTrue(self.heard)                      # фон слушал, клика не было
+        self.assertEqual(self.heard[0], self.app.WAKE_POLL_TIMEOUT)
+        self.assertLessEqual(self.app.WAKE_POLL_TIMEOUT, 1.0)
+        self.assertEqual(self.last_state()[0], 'idle')   # сон, а не «микрофон выключен»
+
+    def test_background_speech_without_wake_word_is_ignored(self):
+        self.phrases = ['просто разговор, не команда', 'пятница', '']
         process = self.run_session()
-        process.assert_called_once_with('открой википедию', is_voice=True)
-        self.assertEqual(len(self.heard), 1)
-        self.assertEqual(self.last_state()[0], 'muted')
+        process.assert_not_called()
+        self.assertEqual(self.last_state()[0], 'idle')
+
+    def test_wake_word_with_command_in_one_utterance(self):
+        self.phrases = ['пятница, открой википедию', '']
+        self.run_session().assert_called_once_with('открой википедию', is_voice=True)
+
+    def test_wake_word_alone_waits_for_command(self):
+        self.phrases = ['пятница', 'который час', '']
+        self.run_session().assert_called_once_with('который час', is_voice=True)
+
+    def test_session_continues_until_silence(self):
+        self.phrases = ['пятница', 'который час', 'поставь таймер', '']
+        process = self.run_session()
+        self.assertEqual([c.args[0] for c in process.call_args_list],
+                         ['который час', 'поставь таймер'])
+        self.assertEqual(self.last_state()[0], 'idle')
+
+    def test_session_ends_on_stop_word(self):
+        self.phrases = ['пятница', 'который час', 'остановись', 'не должно услышать']
+        process = self.run_session()
+        process.assert_called_once_with('который час', is_voice=True)
+        self.assertEqual(self.last_state()[0], 'idle')
+        self.assertIn('Не слушаю', self.last_state()[1])
+
+    def test_wake_word_plus_stop_does_not_execute(self):
+        self.phrases = ['пятница, хватит', 'не должно услышать']
+        self.run_session().assert_not_called()
+        self.assertEqual(self.last_state()[0], 'idle')
+        self.assertIn('Не слушаю', self.last_state()[1])
+
+    def test_click_is_an_optional_activation(self):
+        self.phrases = ['который час', '']
+        self.app.JarvisJsApi().on_sphere_clicked()
+        self.run_session().assert_called_once_with('который час', is_voice=True)
+        self.assertEqual(self.last_state()[0], 'idle')
 
     def test_question_of_assistant_is_answered_without_second_click(self):
-        self.phrases = ['выключи компьютер', 'нет', 'лишнее']
+        self.phrases = ['выключи компьютер', 'нет', '']
 
         def process(command, is_voice=False):
             self.app.pending_action = 'shutdown' if command == 'выключи компьютер' else None
 
         self.app.JarvisJsApi().on_sphere_clicked()
         self.assertEqual(self.run_session(process).call_count, 2)
-        self.assertEqual(len(self.heard), 2)
-
-    def test_wake_word_alone_waits_for_command(self):
-        self.phrases = ['пятница', 'который час']
-        self.app.JarvisJsApi().on_sphere_clicked()
-        self.run_session().assert_called_once_with('который час', is_voice=True)
-
-    def test_stop_word_turns_microphone_off_even_with_background_listening(self):
-        self.settings['wake_word_listening'] = True
-        self.phrases = ['пятница остановись']
-        process = self.run_session()
-        process.assert_not_called()
-        self.assertEqual(self.heard, [1.0])      # после «остановись» микрофон больше не открывался
-        self.assertTrue(self.app.mic_muted)
-        self.assertEqual(self.last_state()[0], 'muted')
-        self.assertIn('Не слушаю', self.last_state()[1])
-
-    def test_click_turns_microphone_back_on(self):
-        self.app.mute_microphone()
-        self.phrases = ['который час']
-        self.run_session(during=self.app.JarvisJsApi().on_sphere_clicked).assert_called_once()
-        self.assertFalse(self.app.mic_muted)
-
-    def test_typed_stop_word_mutes(self):
-        self.app.command_queue.put('__FORCE_WAKE__')
-        self.app.pending_action = 'shutdown'
-        self.app.JarvisJsApi()._execute_text_command('прекрати слушать')
-        self.assertTrue(self.app.mic_muted)
-        self.assertTrue(self.app.command_queue.empty())
-        self.assertIsNone(self.app.pending_action)
 
     def test_second_click_stops_listening(self):
         self.app.dialog_active = True
@@ -145,13 +155,80 @@ class MicrophoneOff(unittest.TestCase):
         self.assertTrue(self.app.stop_dialog.is_set())
         self.assertTrue(self.app.command_queue.empty())
 
-    def test_background_listening_is_opt_in(self):
-        self.assertIs(config.DEFAULT_SETTINGS['wake_word_listening'], False)
-        self.settings['wake_word_listening'] = True
+    def test_typed_stop_word_returns_to_sleep(self):
+        self.app.command_queue.put('__FORCE_WAKE__')
+        self.app.pending_action = 'shutdown'
+        self.app.JarvisJsApi()._execute_text_command('прекрати слушать')
+        self.assertTrue(self.app.command_queue.empty())
+        self.assertIsNone(self.app.pending_action)
+        self.assertEqual(self.last_state()[0], 'idle')
+        self.assertIn('Не слушаю', self.last_state()[1])
+
+    def test_background_listening_can_be_disabled(self):
+        self.settings['wake_word_listening'] = False
         self.run_session()
-        self.assertGreater(len(self.heard), 1)
-        clean, errors = config.sanitize_settings_update({'wake_word_listening': True})
-        self.assertEqual((clean, errors), ({'wake_word_listening': True}, {}))
+        self.assertEqual(self.heard, [])
+        self.assertEqual(self.last_state()[0], 'muted')
+        clean, errors = config.sanitize_settings_update({'wake_word_listening': False})
+        self.assertEqual((clean, errors), ({'wake_word_listening': False}, {}))
+
+
+class ClearDialogHistory(unittest.TestCase):
+    def test_api_clears_memory_and_resets_gemini_chat(self):
+        with windows_stubs():
+            import app
+            from assistant import memory as memory_module
+            gemini = MagicMock()
+            gemini.gemini_brain.is_available.return_value = True
+            with patch.dict('sys.modules', {'assistant.gemini_ai': gemini}), \
+                    patch.object(memory_module.memory_manager, 'clear_short_term') as clear:
+                result = app.JarvisJsApi().clear_dialog_history()
+            self.assertTrue(result['success'])
+            clear.assert_called_once_with()
+            gemini.gemini_brain.sync_memory.assert_called_once_with(reset_chat=True)
+
+    def test_clear_short_term_keeps_long_term_facts(self):
+        from tempfile import TemporaryDirectory
+        from assistant import memory as memory_module
+        with TemporaryDirectory() as tmp:
+            short, long_ = Path(tmp) / 'short.json', Path(tmp) / 'long.json'
+            with patch.object(memory_module, 'SHORT_TERM_FILE', short), \
+                    patch.object(memory_module, 'LONG_TERM_FILE', long_):
+                manager = memory_module.MemoryManager()
+                manager.add_message('user', 'привет')
+                manager.add_message('assistant', 'привет!')
+                manager.remember_fact('preferences', 'язык', 'русский')
+                manager.clear_short_term()
+                self.assertEqual(manager.get_short_term_history(), [])
+                self.assertEqual(manager.get_long_term_data()['preferences'], {'язык': 'русский'})
+
+    def test_gui_has_clear_button_with_confirmation(self):
+        self.assertIn('clearDialogHistoryBtn', HTML)
+        self.assertIn('clear_dialog_history', HTML)
+        self.assertIn('confirm(', HTML)
+        self.assertIn('ОЧИСТИТЬ', HTML)
+
+
+class QuickPanel(unittest.TestCase):
+    def setUp(self):
+        stack = windows_stubs()
+        stack.__enter__()
+        self.addCleanup(stack.__exit__, None, None, None)
+        import app
+        self.app = app
+
+    def test_hiding_main_window_shows_quick_panel(self):
+        main_win, panel = MagicMock(), MagicMock()
+        self.app.active_window, self.app.quick_window = main_win, panel
+        self.app.window_visible = True
+        self.app._set_window_visible(False)
+        main_win.hide.assert_called_once_with()
+        panel.show.assert_called_once_with()
+        self.assertFalse(self.app.window_visible)
+        self.app._set_window_visible(True)
+        main_win.show.assert_called_once_with()
+        panel.hide.assert_called_once_with()
+        self.assertTrue(self.app.window_visible)
 
 
 class ListenerTimeouts(unittest.TestCase):
@@ -460,7 +537,13 @@ class CalmSphere(unittest.TestCase):
             self.assertGreater(float(amplitude), 0, name)              # сфера остаётся живой
             self.assertLessEqual(float(amplitude), 4, name)            # раньше до 22 px
             self.assertGreaterEqual(float(period), 3, name)            # раньше полсекунды
-            self.assertLessEqual(float(spin), 0.4, name)
+            self.assertLessEqual(float(spin), 0.45, name)
+        by_name = {name: (float(spin), float(amplitude), float(period))
+                   for name, spin, amplitude, period in modes}
+        self.assertGreater(by_name['listening'][0], by_name['idle'][0])
+        self.assertGreater(by_name['thinking'][0], by_name['idle'][0])
+        self.assertGreater(by_name['speaking'][0], by_name['idle'][0])
+        self.assertLessEqual(by_name['idle'][1], 2)                    # сон — самый спокойный
 
     def test_motion_depends_on_time_not_on_frame_rate(self):
         self.assertIn('view.spin * dt', HTML)

@@ -20,7 +20,7 @@ from assistant.commands import (
 )
 
 
-DEFAULT_ACTIVE_TIMEOUT = 30
+DEFAULT_ACTIVE_TIMEOUT = 15
 
 
 def get_active_timeout():
@@ -37,8 +37,9 @@ def wait_for_activation(muted=False):
     """Возвращает команду или "" (просто активация). None — слово активации не прозвучало.
 
     Без разрешения слушать в фоне микрофон включается только по Enter.
+    Речь без слова активации отбрасывается: команд в фоне не выполняется.
     """
-    if muted or not load_settings().get("wake_word_listening", False):
+    if muted or not load_settings().get("wake_word_listening", True):
         input("🔇 Микрофон выключен. Нажмите Enter и говорите... ")
         return ""
     text = listen(timeout=None)
@@ -105,7 +106,7 @@ def main():
         print("=" * 60)
         print("🟢 Ассистент «Пятница» запущен и готов к работе.")
         print("Провайдер ИИ:", load_settings()["ai_provider"])
-        if load_settings().get("wake_word_listening", False):
+        if load_settings().get("wake_word_listening", True):
             print(f"💤 Жду активации: скажите «{wake_word()}»...")
 
         while True:
@@ -125,22 +126,31 @@ def main():
                         speak("Возвращаюсь в режим ожидания.", block=True)
                     continue
 
-                action = control_action(command)
-                if action == "exit":
-                    stop_speaking()
-                    shutdown_sound()
-                    speak("Хорошо, завершаю работу.", block=True)
-                    raise SystemExit
-                if action == "sleep":
-                    speak("Поняла, до связи.", block=True)
-                    continue
-                if action == "stop":
-                    stop_speaking()
-                    muted = True
-                    continue
+                # Сессия: команды следуют друг за другом, пока не прозвучит
+                # «остановись» или listen_for_command не вернёт тишину по таймауту.
+                while True:
+                    action = control_action(command)
+                    if action == "exit":
+                        stop_speaking()
+                        shutdown_sound()
+                        speak("Хорошо, завершаю работу.", block=True)
+                        raise SystemExit
+                    if action == "sleep":
+                        speak("Поняла, до связи.", block=True)
+                        break
+                    if action == "stop":
+                        stop_speaking()
+                        print("🔇 Сессия остановлена, возвращаюсь в спящий режим.")
+                        break
 
-                stripped = wake_command(command)
-                run_command(command if not stripped else stripped)
+                    stripped = wake_command(command)
+                    run_command(command if not stripped else stripped)
+                    command = listen_for_command()
+                    if not command:
+                        if last_listen_status() != "aborted":
+                            beep()
+                            speak("Возвращаюсь в режим ожидания.", block=True)
+                        break
             except (KeyboardInterrupt, SystemExit, EOFError):
                 raise
             except Exception:

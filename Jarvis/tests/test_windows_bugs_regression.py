@@ -25,7 +25,7 @@ except ImportError:
 
 class SleepAndTimeoutFixes(unittest.TestCase):
     def test_defaults_are_generous_for_real_dialog(self):
-        self.assertGreaterEqual(config.DEFAULT_SETTINGS['active_timeout'], 30)
+        self.assertEqual(config.DEFAULT_SETTINGS['active_timeout'], 15)
         self.assertGreaterEqual(config.DEFAULT_SETTINGS['listen_timeout'], 30)
         self.assertGreaterEqual(config.DEFAULT_SETTINGS['phrase_time_limit'], 15)
         with windows_stubs():

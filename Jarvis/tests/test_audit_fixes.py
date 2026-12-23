@@ -274,7 +274,7 @@ class AppResilience(AppTestCase):
                 patch.object(app, 'speak', side_effect=speak), patch.object(app, 'stop_speaking'), \
                 patch.object(app, 'beep'):
             app._voice_session()
-        self.assertEqual(listen.call_args_list, [call(timeout=1.0), call(timeout=3)])
+        self.assertEqual(listen.call_args_list, [call(timeout=0.5), call(timeout=3)])
 
 
 class SaveApiSettings(AppTestCase):

@@ -571,6 +571,9 @@
             <button class="action-btn danger" onclick="stopSpeechBtn()" title="Прервать речь ассистента">
                 <span>СТОП</span>
             </button>
+            <button class="action-btn" onclick="clearDialogHistoryBtn()" title="Очистить историю переписки и контекст диалога" aria-label="Очистить историю переписки">
+                <span>🗑 ОЧИСТИТЬ</span>
+            </button>
         </div>
     </div>
 
@@ -735,9 +738,9 @@
         const SPHERE_MODES = {
             idle:      { color: [0, 240, 255],   core: [0, 240, 255],   spin: 0.14, amplitude: 1.5, period: 7.0 },
             muted:     { color: [70, 150, 175],  core: [70, 150, 175],  spin: 0.09, amplitude: 1.0, period: 8.0 },
-            listening: { color: [56, 255, 255],  core: [100, 255, 255], spin: 0.22, amplitude: 3.0, period: 4.5 },
-            thinking:  { color: [255, 226, 89],  core: [255, 220, 100], spin: 0.36, amplitude: 2.0, period: 5.0 },
-            speaking:  { color: [0, 240, 255],   core: [225, 250, 255], spin: 0.20, amplitude: 3.5, period: 3.6 }
+            listening: { color: [56, 255, 255],  core: [100, 255, 255], spin: 0.30, amplitude: 3.5, period: 3.8 },
+            thinking:  { color: [255, 226, 89],  core: [255, 220, 100], spin: 0.42, amplitude: 2.5, period: 4.5 },
+            speaking:  { color: [0, 240, 255],   core: [225, 250, 255], spin: 0.28, amplitude: 4.0, period: 3.2 }
         };
         const calmMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
         const view = { color: [0, 240, 255], core: [0, 240, 255], spin: 0.14, amplitude: 1.5, rate: 0.9 };
@@ -1149,6 +1152,25 @@
             if (window.pywebview && window.pywebview.api) {
                 window.pywebview.api.stop_speech();
             }
+        }
+
+        function clearDialogHistoryBtn() {
+            if (!confirm('Очистить историю переписки и контекст диалога?\n\nЗапомненные факты о вас (профиль, предпочтения) сохранятся.')) {
+                return;
+            }
+            if (!(window.pywebview && window.pywebview.api && window.pywebview.api.clear_dialog_history)) {
+                appendMessage('СИСТЕМА', 'Приложение ещё загружается, попробуйте через секунду.');
+                return;
+            }
+            window.pywebview.api.clear_dialog_history().then(res => {
+                if (!res || !res.success) {
+                    appendMessage('СИСТЕМА', 'Не удалось очистить историю.');
+                    return;
+                }
+                historyLoaded = true;
+                dialogBox.innerHTML = '';
+                appendMessage('СИСТЕМА', 'История переписки очищена.');
+            }).catch(() => appendMessage('СИСТЕМА', 'Не удалось очистить историю.'));
         }
 
         function sendInputText() {

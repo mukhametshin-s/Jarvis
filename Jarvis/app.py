@@ -65,13 +65,12 @@ window_visible = True
 SECRET_MASK = "••••••••"
 _SECRET_KEYS = ("gemini_api_key", "openrouter_api_key")
 
-DEFAULT_ACTIVE_TIMEOUT = 30
-MUTED_TEXT = "Не слушаю. Включить — нажмите на сферу."
+DEFAULT_ACTIVE_TIMEOUT = 15  # секунд тишины после активации/последней команды
+WAKE_POLL_TIMEOUT = 0.5  # шаг опроса микрофона в спящем режиме: пробуждение без лишней задержки
 
-# «Остановись»: микрофон не включается, пока пользователь сам не активирует ассистента.
-mic_muted = False
 dialog_active = False  # идёт голосовой диалог: микрофон ждёт команду или ответ на вопрос
 stop_dialog = threading.Event()
+quick_window = None  # небольшая всегда видимая панель, когда главное окно скрыто
 
 
 def get_active_timeout():
@@ -86,15 +85,22 @@ def get_active_timeout():
 
 
 def wake_listening() -> bool:
-    """Слушаем ли микрофон в фоне в ожидании слова активации (по умолчанию нет)."""
-    return not mic_muted and bool(load_settings().get("wake_word_listening", False))
+    """Слушаем ли микрофон в фоне в ожидании слова активации (по умолчанию да).
+
+    Фоновый режим распознаёт только слово активации: речь без него никуда
+    не уходит и команд не выполняет. Выключается только в настройках.
+    """
+    try:
+        return bool(load_settings().get("wake_word_listening", True))
+    except Exception:
+        return True
 
 
 def return_to_idle(message=""):
-    """Сфера возвращается в режим ожидания, даже если после сбоя что-то ещё не работает."""
+    """Сфера возвращается в спящий режим: ожидание слова активации."""
     try:
         if wake_listening():
-            update_ui_state("idle", message or f"Скажите «{wake_word()}» или нажмите на сферу.")
+            update_ui_state("idle", message or f"Скажите «{wake_word()}».")
         else:
             update_ui_state("muted", message or "Нажмите на сферу и говорите.")
     except Exception:
@@ -111,10 +117,13 @@ def stop_listening():
         pass
 
 
-def mute_microphone():
-    """«Остановись»: речь, диалог и ожидание слова активации прекращаются до явного включения."""
-    global mic_muted, pending_action
-    mic_muted = True
+def stop_session():
+    """«Остановись»: речь и текущее слушание прекращаются, ассистент уходит спать.
+
+    Спящий режим — это ожидание слова активации, а не отключённый микрофон:
+    заново звать ассистента можно голосом («пятница»), клик по сфере не нужен.
+    """
+    global pending_action
     pending_action = None
     while not command_queue.empty():
         try:
@@ -123,8 +132,13 @@ def mute_microphone():
             break
     stop_speaking()
     stop_listening()
-    print("🔇 Микрофон выключен по просьбе пользователя.")
-    return_to_idle(MUTED_TEXT)
+    print("🔇 Сессия остановлена, возвращаюсь в спящий режим.")
+    return_to_idle(f"Не слушаю. Скажите «{wake_word()}».")
+
+
+def mute_microphone():
+    """Старое имя stop_session(): остановка сессии, а не блокировка микрофона."""
+    return stop_session()
 
 
 def shutdown_app():
@@ -142,6 +156,80 @@ def shutdown_app():
             active_window.destroy()
         except Exception:
             pass
+    if quick_window:
+        try:
+            quick_window.destroy()
+        except Exception:
+            pass
+
+
+def _set_window_visible(visible: bool):
+    """Показывает/скрывает главное окно; при скрытии остаётся видимая быстрая панель.
+
+    Панель — обычное окно поверх остальных, а не значок в трее: она не уходит
+    в скрытые значки (overflow) рядом с часами и доступна в один клик.
+    """
+    global window_visible, quick_window
+    with window_lock:
+        if not active_window:
+            return
+        try:
+            if visible:
+                active_window.show()
+                window_visible = True
+                if quick_window:
+                    try:
+                        quick_window.hide()
+                    except Exception:
+                        pass
+            else:
+                active_window.hide()
+                window_visible = False
+                if quick_window:
+                    try:
+                        quick_window.show()
+                    except Exception:
+                        pass
+        except Exception:
+            pass
+
+
+QUICK_PANEL_HTML = """<!doctype html><html><head><meta charset="utf-8"><style>
+body{margin:0;background:#02060d;color:#e8fbff;font-family:Segoe UI,Arial,sans-serif;padding:14px}
+h1{font-size:13px;letter-spacing:2px;color:#00f0ff;margin:0 0 12px}
+button{display:block;width:100%;margin:0 0 8px;padding:10px;border-radius:6px;border:1px solid rgba(0,240,255,.45);
+background:rgba(0,240,255,.1);color:#00f0ff;font-size:12px;font-weight:600;letter-spacing:1px;cursor:pointer}
+button:hover{background:rgba(0,240,255,.3);color:#fff}
+button.danger{border-color:rgba(255,60,90,.55);color:#ff3c5a}
+p{font-size:11px;color:#7fb8c9;margin:4px 0 0}
+</style></head><body>
+<h1>FRIDAY // БЫСТРАЯ ПАНЕЛЬ</h1>
+<button onclick="pywebview.api.show_main()">ПОКАЗАТЬ JARVIS</button>
+<button onclick="pywebview.api.quick_listen()">СЛУШАТЬ</button>
+<button class="danger" onclick="pywebview.api.close()">ВЫХОД</button>
+<p>Или скажите «Пятница» — ассистент проснётся сам.</p>
+</body></html>"""
+
+
+def _create_quick_panel(api):
+    """Создаёт скрытую до первого сворачивания быструю панель поверх остальных окон."""
+    global quick_window
+    try:
+        quick_window = webview.create_window(
+            title="Jarvis — быстрая панель",
+            html=QUICK_PANEL_HTML,
+            js_api=api,
+            width=240,
+            height=190,
+            resizable=False,
+            frameless=True,
+            on_top=True,
+            hidden=True,
+            background_color="#02060d",
+        )
+    except Exception:
+        traceback.print_exc()
+        quick_window = None
 
 
 def message_box(text: str, title: str = "Jarvis"):
@@ -200,18 +288,15 @@ class JarvisJsApi:
     """API, доступный из JavaScript в окне интерфейса."""
 
     def minimize(self):
-        global window_visible
-        with window_lock:
-            if not active_window:
-                return
-            try:
-                if tray_icon:
-                    active_window.hide()
-                    window_visible = False
-                else:
-                    active_window.minimize()
-            except Exception:
-                pass
+        _set_window_visible(False)
+
+    def show_main(self):
+        _set_window_visible(True)
+
+    def quick_listen(self):
+        """Из быстрой панели: вернуть окно и начать слушать (дополнительный способ)."""
+        _set_window_visible(True)
+        self.on_sphere_clicked()
 
     def close(self):
         shutdown_app()
@@ -220,23 +305,22 @@ class JarvisJsApi:
         print("⏹️ Речь прервана кнопкой СТОП в UI.")
         stop_speaking()
         stop_listening()
-        return_to_idle("Остановлено. Нажмите на сферу и говорите.")
+        return_to_idle()
 
     def on_sphere_clicked(self):
-        """Клик по сфере: говорит — прерывает, слушает — выключает микрофон, ждёт — включает."""
-        global mic_muted
+        """Клик по сфере — дополнительный способ активации: говорит — прерывает,
+        слушает — завершает сессию, спит — активирует. Основной — слово активации."""
         if is_speaking():
             print("⏹️ Прерывание по клику на сферу.")
             stop_speaking()
             stop_listening()
-            return_to_idle("Речь прервана.")
+            return_to_idle()
         elif dialog_active and not command_lock.locked():
-            print("🔇 Микрофон выключен по клику на сферу.")
+            print("🔇 Сессия завершена по клику на сферу.")
             stop_listening()
             return_to_idle()
         else:
             print("⚡ Активация по клику на сферу.")
-            mic_muted = False
             stop_listening()  # освобождаем микрофон, если он ждёт слово активации
             if command_queue.empty():
                 command_queue.put("__FORCE_WAKE__")
@@ -270,7 +354,7 @@ class JarvisJsApi:
                 return_to_idle()
                 return
             if action == "stop":
-                mute_microphone()
+                stop_session()
                 return
             with command_lock:
                 process_command(text, is_voice=False)
@@ -285,6 +369,27 @@ class JarvisJsApi:
             return memory_manager.get_short_term_history()
         except Exception:
             return []
+
+    def clear_dialog_history(self):
+        """Очищает историю переписки: ленту в UI (JS) и краткосрочную память.
+
+        Долгосрочные факты о пользователе (профиль, предпочтения) не удаляются.
+        Чат Gemini сбрасывается, чтобы модель не видела очищенную историю.
+        """
+        try:
+            from assistant.memory import memory_manager
+            memory_manager.clear_short_term()
+        except Exception:
+            traceback.print_exc()
+            return {"success": False, "error": "Не удалось очистить историю."}
+        try:
+            from assistant.gemini_ai import gemini_brain
+            if gemini_brain.is_available():
+                gemini_brain.sync_memory(reset_chat=True)
+        except Exception:
+            pass
+        print("🧹 История переписки очищена по кнопке в интерфейсе.")
+        return {"success": True}
 
     def get_settings(self):
         """Возвращает текущие настройки API и звука для отображения в форме настроек."""
@@ -302,7 +407,7 @@ class JarvisJsApi:
             "speech_rate": settings.get("speech_rate", 210),
             "voice_profile": settings.get("voice_profile", "jarvis"),
             "voice_responses": settings.get("voice_responses", True),
-            "wake_word_listening": settings.get("wake_word_listening", False),
+            "wake_word_listening": settings.get("wake_word_listening", True),
             "wake_word": settings.get("wake_word", "Пятница"),
         }
 
@@ -383,10 +488,13 @@ def voice_loop():
 
 
 def _voice_session():
-    """Ждёт активации и ведёт голосовой диалог (до выхода из программы или до первого сбоя).
+    """Ждёт слова активации и ведёт голосовую сессию (до выхода из программы или до первого сбоя).
 
-    Микрофон открыт только после активации — на одну команду. Пока её нет, поток спит на очереди;
-    фоновое ожидание слова активации работает, только если его включили в настройках.
+    В спящем режиме микрофон слушает только слово активации; фраза без него
+    отбрасывается и ничего не выполняет. После активации сессия продолжается,
+    пока не прозвучит «остановись» или не истечёт таймаут тишины, а затем
+    ассистент возвращается в спящий режим и снова ждёт слово активации.
+    Клик по сфере — лишь дополнительный способ начать сессию.
     """
     global dialog_active
     time.sleep(1.0)  # Даем окну загрузиться
@@ -405,10 +513,10 @@ def _voice_session():
         except queue.Empty:
             if not background:
                 continue
-            text = listen(timeout=1.0)
+            text = listen(timeout=WAKE_POLL_TIMEOUT)
             first_command = wake_command(text) if text else None
-            if first_command is None or mic_muted:
-                continue
+            if first_command is None:
+                continue  # фоновая речь без слова активации — не команда
 
         stop_dialog.clear()
         dialog_active = True
@@ -420,9 +528,11 @@ def _voice_session():
 
 
 def _voice_dialog(first_command=None):
-    """Одна команда после активации. Микрофон остаётся включён, только если ассистент сам задал вопрос.
+    """Голосовая сессия после активации: команды следуют друг за другом.
 
-    Возвращает "exit", если попросили закрыть программу.
+    Сессия завершается словом «остановись» и его синонимами, таймаутом тишины
+    (по умолчанию 15 с после активации или последней команды) или выходом
+    из программы. Возвращает "exit", если попросили закрыть программу.
     """
     print("\n⚡ Сфера Джарвиса активирована!")
     update_ui_state("listening", "Слушаю вас...")
@@ -452,7 +562,7 @@ def _voice_dialog(first_command=None):
                 else:
                     update_ui_state("listening", "Не расслышала, повторите...")
                 continue
-            # Команды так и не было — выключаем микрофон
+            # Тишина дольше таймаута — возвращаемся в спящий режим, ждём «пятницу»
             stop_speaking()
             beep()
             return_to_idle()
@@ -474,7 +584,7 @@ def _voice_dialog(first_command=None):
             return_to_idle()
             return
         if action == "stop":
-            mute_microphone()
+            stop_session()
             return
 
         if wake_command(command) == "":  # сказали только «Пятница» — ждём саму команду
@@ -486,14 +596,16 @@ def _voice_dialog(first_command=None):
         with command_lock:
             process_command(command, is_voice=True)
         command = None
-        if not pending_action:
-            return_to_idle()
-            return
-        # Ассистент задал вопрос («Вы уверены?») — ждём ответ без повторной активации.
-        update_ui_state("listening", "Жду ответ...")
+        # Сессия продолжается: сбрасываем таймаут тишины и ждём следующую
+        # команду, пока не прозвучит «остановись» или не истечёт тишина.
         timeout_budget = get_active_timeout()
         deadline = time.monotonic() + timeout_budget
         fresh_wait = True
+        if pending_action:
+            # Ассистент задал вопрос («Вы уверены?») — ждём ответ без повторной активации.
+            update_ui_state("listening", "Жду ответ...")
+        else:
+            update_ui_state("listening", "Слушаю вас...")
 
 
 def _create_tray_image():
@@ -511,26 +623,15 @@ def _start_tray_icon(api: JarvisJsApi):
         import pystray
 
         def toggle_window(icon=None, item=None):
-            global window_visible
-            with window_lock:
-                if not active_window:
-                    return
-                try:
-                    if window_visible:
-                        active_window.hide()
-                        window_visible = False
-                    else:
-                        active_window.show()
-                        window_visible = True
-                except Exception:
-                    pass
+            _set_window_visible(not window_visible)
 
         def activate_assistant(icon=None, item=None):
-            with window_lock:
-                should_show = bool(active_window and not window_visible)
-            if should_show:
-                toggle_window()
+            if not window_visible:
+                _set_window_visible(True)
             api.on_sphere_clicked()
+
+        def show_quick_panel(icon=None, item=None):
+            _set_window_visible(False)
 
         def quit_app(icon=None, item=None):
             api.close()
@@ -538,6 +639,7 @@ def _start_tray_icon(api: JarvisJsApi):
         menu = pystray.Menu(
             pystray.MenuItem("Показать / скрыть", toggle_window, default=True),
             pystray.MenuItem("Слушать / не слушать", activate_assistant),
+            pystray.MenuItem("Быстрая панель", show_quick_panel),
             pystray.MenuItem("Выход", quit_app),
         )
         tray_icon = pystray.Icon("FridayAssistant", _create_tray_image(), "F.R.I.D.A.Y.", menu)
@@ -686,8 +788,9 @@ def main():
     from assistant.app_launcher import warm_up_async as warm_up_programs
     warm_up_programs()
 
-    # Запускаем иконку в системном трее
+    # Запускаем иконку в системном трее и быструю панель (видима при скрытом окне)
     _start_tray_icon(api)
+    _create_quick_panel(api)
 
     # Запускаем голосовой цикл в фоновом потоке
     worker_thread = threading.Thread(target=voice_loop, daemon=True)
