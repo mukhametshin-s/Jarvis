@@ -18,10 +18,16 @@ class OpenScreenshot(unittest.TestCase):
             ('_last_screenshot_time', 0.0),
             ('_last_found', None),
             ('_last_found_time', 0.0),
+            # 1.2.8: скриншот открывается через open_image_file. Здесь фиксируем путь «просмотрщика
+            # недоступен» — тогда открывается через _startfile, так же на любой ОС и в CI.
+            ('_photos_app_installed', lambda: False),
         ):
             patcher = patch.object(commands, target, value)
             patcher.start()
             self.addCleanup(patcher.stop)
+        popen = patch.object(commands.subprocess, 'Popen', side_effect=OSError('нет просмотрщика'))
+        popen.start()
+        self.addCleanup(popen.stop)
 
     def _shot(self, name):
         path = self.dir / name

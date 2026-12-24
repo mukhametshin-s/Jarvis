@@ -16,33 +16,39 @@ ROOT = Path(__file__).resolve().parent.parent
 GUI_HTML = ROOT / 'gui' / 'index.html'
 APP_PY = ROOT / 'app.py'
 
-WINDOWS_ONLY = ('winsound', 'pyaudio', 'pythoncom', 'pyttsx3', 'win32com', 'win32com.client',
-                'webview', 'pystray', 'pystray._win32')
+WINDOWS_ONLY = ('winsound', 'pyaudio', 'pythoncom', 'pyttsx3', 'webview', 'pystray', 'pystray._win32')
 PROJECT_MODULES = ('assistant.speech', 'assistant.listener', 'app')
+
+
+_MISSING = object()
 
 
 @contextmanager
 def windows_stubs():
-    """Заглушки для Windows-модулей. Добавляем только недостающие и не трогаем остальные модули,
-    иначе повторный импорт создаёт второй экземпляр commands/ai_brain и моки перестают работать."""
+    """Заглушки для Windows-модулей на время теста. Даже если реальные pywin32/pyaudio установлены
+    (как в CI), используем заглушки. При выходе восстанавливаем ровно те записи sys.modules, что меняли,
+    чтобы не создавать второй экземпляр commands/ai_brain для следующих тестов."""
     import assistant
     client = MagicMock()
     win32com = MagicMock()
     win32com.client = client
-    added = {'win32com': win32com, 'win32com.client': client}
-    for name in WINDOWS_ONLY:
-        added.setdefault(name, MagicMock())
-    added = {name: mod for name, mod in added.items() if name not in sys.modules}
-    sys.modules.update(added)
+    stubs = {name: MagicMock() for name in WINDOWS_ONLY}
+    stubs['win32com'] = win32com
+    stubs['win32com.client'] = client
+    names = list(stubs) + list(PROJECT_MODULES)
+    saved = {name: sys.modules.get(name, _MISSING) for name in names}
+    sys.modules.update(stubs)
     for name in PROJECT_MODULES:
         sys.modules.pop(name, None)
     try:
         yield sys.modules
     finally:
-        for name in added:
-            sys.modules.pop(name, None)
+        for name, value in saved.items():
+            if value is _MISSING:
+                sys.modules.pop(name, None)
+            else:
+                sys.modules[name] = value
         for name in PROJECT_MODULES:
-            sys.modules.pop(name, None)
             attr = name.split('.')[-1]
             if name.startswith('assistant.') and hasattr(assistant, attr):
                 delattr(assistant, attr)
