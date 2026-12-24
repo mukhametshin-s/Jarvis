@@ -2823,7 +2823,7 @@ def _find_reply(kind_word, query, *, explicit_all=False):
         _remember_found(path)
 
         if path.is_dir():
-            if _startfile(str(path.resolve())):
+            if _startfile(str(path)):
                 return f"Открываю папку {path.name}."
             return f"Не получилось открыть папку {path.name}."
 
@@ -2852,14 +2852,14 @@ def _selection_reply(action, index, new_name):
     if action == "open":
         _remember_found(path)
         if path.is_dir():
-            ok = _startfile(str(path.resolve()))
+            ok = _startfile(str(path))
             if ok:
                 return f"Открываю папку {path.name}."
             return f"Не получилось открыть папку {path.name}."
         if path.suffix.lower() in IMAGE_EXTENSIONS:
             opened = open_image_file(path)
         else:
-            opened = _startfile(str(path.resolve()))
+            opened = _startfile(str(path))
         return f"Открываю файл {path.name}." if opened else f"Не получилось открыть файл {path.name}."
 
     if action == "delete":

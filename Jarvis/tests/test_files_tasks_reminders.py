@@ -135,7 +135,7 @@ class ReplyAndSearch(Base):
     def test_single_folder_still_opens(self):
         (folder,) = self.make_dirs("Проекты/jarvis")
         self.assertIn("Открываю", commands.handle_command("найди папку jarvis"))
-        self.assertEqual(self.started, [str(folder.resolve())])
+        self.assertEqual(self.started, [str(folder)])
 
     def test_find_file_single_and_all_kinds(self):
         self.make_file("Документы/Пятница.txt")
@@ -173,9 +173,9 @@ class SelectionByNumber(Base):
 
     def test_open_second_word_and_digit_forms(self):
         self.assertIn("Открываю папку minecraft", commands.handle_command("открой вторую"))
-        self.assertEqual(self.started[-1], str(self.folders[1].resolve()))
+        self.assertEqual(self.started[-1], str(self.folders[1]))
         commands.handle_command("открой папку номер 3")
-        self.assertEqual(self.started[-1], str(self.folders[2].resolve()))
+        self.assertEqual(self.started[-1], str(self.folders[2]))
 
     def test_number_out_of_range(self):
         self.assertIn("В списке всего 3", commands.handle_command("открой десятую"))
@@ -200,7 +200,7 @@ class SelectionByNumber(Base):
         self.assertTrue((self.folders[1].parent / "Отчёты").is_dir())
         # список обновлён: «открой вторую» открывает новую папку
         commands.handle_command("открой вторую")
-        self.assertEqual(self.started[-1], str((self.folders[1].parent / "Отчёты").resolve()))
+        self.assertEqual(self.started[-1], str(self.folders[1].parent / "Отчёты"))
 
     def test_missing_item_reports_gone(self):
         self.folders[0].rmdir()
