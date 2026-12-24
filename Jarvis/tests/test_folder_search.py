@@ -3,7 +3,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-from assistant import commands
+from assistant import commands, file_ops
 
 
 class FolderSearch(unittest.TestCase):
@@ -20,6 +20,10 @@ class FolderSearch(unittest.TestCase):
             patcher = patch.object(commands, target, value)
             patcher.start()
             self.addCleanup(patcher.stop)
+        # Не даём тесту зависеть от реальных файлов в домашней папке sandbox.
+        patcher = patch.object(file_ops, 'wide_search_roots', lambda: [])
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def test_search_files_finds_folders_too(self):
         found = commands.search_files('отчёты')
@@ -66,6 +70,14 @@ class FolderSearch(unittest.TestCase):
             self.assertEqual(commands.find_known_folder('музыку'), std)
             self.assertEqual(commands.find_known_folder('Music'), std)
             self.assertIsNone(commands.find_known_folder('документы'))
+
+    def test_onedrive_is_included_in_search_roots(self):
+        onedrive = self.root / 'OneDrive'
+        onedrive.mkdir()
+        with patch.object(commands, '_shell_known_folder', return_value=None), patch.object(commands, '_onedrive_paths', return_value=[onedrive]):
+            self.assertEqual(commands.known_folder_paths(6), [onedrive])
+        with patch.object(commands, 'known_folder_paths', side_effect=lambda i: [onedrive] if i == 6 else []):
+            self.assertIn(onedrive, commands._default_search_roots())
 
 
 if __name__ == '__main__':

@@ -89,10 +89,53 @@ def _apply_period(hour, text):
     return hour
 
 
-def parse_time_ru(text):
+def _time_fragment(text):
+    """Выделяет фразу времени, не захватывая следующую дату.
+
+    Обычно время стоит после «в» («на завтра в 3 вечера»). Не каждый «в»
+    является предлогом времени: «в 15:30 в пятницу» нужно разбирать по первому.
+    """
+    tokens = text.split()
+    starts = []
+    for index, token in enumerate(tokens):
+        if token not in ("в", "во") or index + 1 >= len(tokens):
+            continue
+        suffix = tokens[index + 1:]
+        if any(
+            re.search(r"\d", word) or word in _CARDINALS or word in _TENS
+            for word in suffix
+        ):
+            starts.append(index)
+
+    if starts:
+        fragment = " ".join(tokens[starts[-1] + 1:])
+    else:
+        # Панель передаёт просто «15:30», без предлога «в».
+        fragment = text
+
+    # Дата после времени не является его минутами: «в 15 на 25 декабря».
+    fragment = re.split(r"\s+(?:на|в|во)\s+", fragment, maxsplit=1)[0]
+    months = "|".join(_MONTHS)
+    fragment = re.split(
+        rf"\s+(?=\d{{1,2}}\s+(?:{months})\b)", fragment, maxsplit=1
+    )[0]
+    fragment = re.split(
+        r"\s+(?=\d{1,2}[.]\d{1,2}(?:[.]\d{2,4})?\b)",
+        fragment,
+        maxsplit=1,
+    )[0]
+    return fragment.strip(" .!?,")
+
+
+def parse_time_ru(text, *, literal_24h=False):
     """Разбирает время: «в 3 вечера» -> (15, 0), «в 15:30» -> (15, 30), «в половине четвёртого» -> (15, 30).
 
-    Возвращает (часы, минуты) или None, если времени в фразе нет.
+    ``literal_24h`` нужен для поля ``type=time`` в окне: там «03:00» — это именно
+    три часа ночи, а не разговорное «в 3» без уточнения периода.
+
+    Возвращает (часы, минуты) или None, если времени в фразе нет или поля времени
+    заполнены некорректно. В формате с двоеточием/точкой минуты должны быть ровно
+    две цифры: «15:5», «15:005» и «15:75» не превращаются в «15:00».
     """
     t = _norm(text)
     if not t:
@@ -104,7 +147,16 @@ def parse_time_ru(text):
 
     half = re.search(r"половин[аеуы]\s+([а-я]+)", t)
     if half and half.group(1) in _ORDINAL_GENITIVE:
-        hour = _apply_period(_ORDINAL_GENITIVE[half.group(1)] - 1, t)
+        base_hour = _ORDINAL_GENITIVE[half.group(1)] - 1
+        if base_hour == 0:
+            # «половина первого» — 12:30 по умолчанию, как и «первого дня/вечера»;
+            # «утра/ночи» однозначно означают 00:30.
+            if re.search(_UTRA, t) or re.search(_NOCHI, t):
+                hour = 0
+            else:
+                hour = 12
+        else:
+            hour = _apply_period(base_hour, t)
         if hour is None:
             return None
         return (hour, 30)
@@ -112,27 +164,54 @@ def parse_time_ru(text):
     # «в 3 часа дня» -> «в 3 дня»; «в час дня» -> «в 1 дня»
     t = re.sub(r"\bв час\b", "в 1", t)
     t = re.sub(r"\bчас(?:а|ов)?\b", " ", t)
-    # Если есть «в», время — то, что после последнего «в» (чтобы не путать с датой «25 декабря в 15»).
-    tokens = t.split()
-    if "в" in tokens:
-        last = len(tokens) - 1 - tokens[::-1].index("в")
-        tokens = tokens[last + 1:]
-    t = " ".join(tokens)
-
-    t = _words_to_digits(t)
-    t = re.sub(r"(\d)\s*[:.]\s*(\d)", r"\1 \2", t)
-    numbers = [int(n) for n in re.findall(r"\d+", t)]
+    fragment = _time_fragment(t)
+    fragment = _words_to_digits(fragment)
+    numbers = [int(n) for n in re.findall(r"\d+", fragment)]
     if not numbers:
         return None
 
-    if len(numbers) >= 2 and numbers[0] <= 23 and numbers[1] <= 59:
-        hour, minute = numbers[0], numbers[1]
-    elif numbers[0] <= 23:
-        hour, minute = numbers[0], 0
-    else:
+    first = re.search(r"\d+", fragment)
+    hour_text = first.group(0)
+    if len(hour_text) > 2:
+        return None
+    hour = int(hour_text)
+    if hour > 23:
         return None
 
-    hour = _apply_period(hour, t)
+    tail = fragment[first.end():]
+    separated = re.match(r"\s*([:.])\s*(\d+)", tail)
+    if separated:
+        # Не принимаем «15:5», «15:005», «15:75» и «15:30:45» как 15:00/15:30.
+        minute_text = separated.group(2)
+        if len(minute_text) != 2:
+            return None
+        minute = int(minute_text)
+        if minute > 59:
+            return None
+        rest = tail[separated.end():]
+        if re.match(r"\s*[:.]", rest):
+            return None
+        if rest and not rest[0].isspace() and rest[0] not in "?!,;":
+            return None
+    elif re.match(r"\s*[:.]", tail):
+        # Двоеточие/точка есть, но минуты не читаются: «15:-1», «15:abc».
+        return None
+    else:
+        if tail and not tail[0].isspace() and tail[0] not in "?!,;":
+            return None
+        # «в три двадцать» и «в пятнадцать ноль ноль» тоже поддерживаются.
+        minute = numbers[1] if len(numbers) >= 2 else 0
+        if minute > 59:
+            return None
+        if len(numbers) > 2 and any(numbers[2:]):
+            return None
+
+    has_period = any(
+        re.search(pattern, fragment)
+        for pattern in (_UTRA, _DNYA, _VECHERA, _NOCHI)
+    )
+    if not literal_24h or has_period:
+        hour = _apply_period(hour, fragment)
     if hour is None:
         return None
     return (hour, minute)

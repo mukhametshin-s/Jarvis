@@ -711,8 +711,8 @@
             background: transparent;
             border: 1px solid rgba(178, 107, 255, 0.55);
             color: #c79bff;
-            width: 30px;
-            height: 26px;
+            width: 32px;
+            height: 30px;
             border-radius: 4px;
             cursor: pointer;
             display: flex;
@@ -721,6 +721,11 @@
             font-size: 15px;
             transition: all 0.2s;
             -webkit-app-region: no-drag;
+        }
+        .tasks-btn svg {
+            width: 18px;
+            height: 18px;
+            flex: 0 0 auto;
         }
         .tasks-btn:hover {
             background: rgba(178, 107, 255, 0.25);
@@ -831,7 +836,7 @@
             <div class="status-dot" id="statusDot"></div>
         </div>
         <div class="titlebar-right">
-            <button class="tasks-btn" id="tasksBtn" onclick="openTasksModal()" title="Задания" aria-label="Задания">☑<span class="tasks-badge" id="tasksBadge"></span></button>
+            <button class="tasks-btn" id="tasksBtn" onclick="openTasksModal()" title="Задания" aria-label="Задания"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M3 5l2 2 4-4M3 12l2 2 4-4M3 19l2 2 4-4M13 5h8M13 12h8M13 19h8" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg><span class="tasks-badge" id="tasksBadge"></span></button>
             <button class="win-btn" onclick="openSettingsModal()" title="Настройки" aria-label="Настройки">⚙</button>
             <button class="win-btn" onclick="minimizeWindow()" title="Свернуть" aria-label="Свернуть">_</button>
             <button class="win-btn close" onclick="closeWindow()" title="Закрыть" aria-label="Закрыть">✕</button>
@@ -1028,6 +1033,7 @@
         // ===================================================================
         let currentState = 'muted';
         let historyLoaded = false;
+        let dialogRevision = 0;
         let userSentMessage = false;
         let closeModalTimer = null;
         let currentWakeWord = 'Пятница';
@@ -1323,6 +1329,7 @@
 
         window.appendMessage = function(author, message, timeStr) {
             if (!message) return;
+            dialogRevision += 1;
             const now = timeStr || new Date().toLocaleTimeString([], {hour: '2-digit', minute:'2-digit', second:'2-digit'});
             
             let authorClass = 'author-sys';
@@ -1408,8 +1415,10 @@
             if (historyLoaded || userSentMessage) return;
             if (window.pywebview && window.pywebview.api && window.pywebview.api.get_dialog_history) {
                 historyLoaded = true;
+                const revisionAtRequest = dialogRevision;
                 window.pywebview.api.get_dialog_history().then(history => {
-                    if (userSentMessage) return;
+                    // Не стираем реплику, которая пришла пока грузится история.
+                    if (userSentMessage || dialogRevision !== revisionAtRequest) return;
                     if (Array.isArray(history) && history.length > 0) {
                         dialogBox.innerHTML = '';
                         history.forEach(item => {

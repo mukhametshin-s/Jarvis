@@ -277,6 +277,29 @@ class AppResilience(AppTestCase):
         self.assertEqual(listen.call_args_list, [call(timeout=0.5), call(timeout=3)])
 
 
+class ReminderUi(AppTestCase):
+    def setUp(self):
+        super().setUp()
+        self.old_window = self.app.active_window
+        self.old_loaded = self.app.window_loaded
+        self.old_pending = self.app._pending_ui_dialogs
+        self.app.active_window = MagicMock()
+        self.app.window_loaded = False
+        self.app._pending_ui_dialogs = []
+        self.addCleanup(setattr, self.app, 'active_window', self.old_window)
+        self.addCleanup(setattr, self.app, 'window_loaded', self.old_loaded)
+        self.addCleanup(setattr, self.app, '_pending_ui_dialogs', self.old_pending)
+
+    def test_early_reminder_is_flushed_when_window_loads(self):
+        self.app.set_ui_dialog('ПЯТНИЦА ⚡', 'Напоминаю: пропущенное.')
+        self.app.active_window.evaluate_js.assert_not_called()
+        self.assertEqual(len(self.app._pending_ui_dialogs), 1)
+        self.app._on_window_loaded()
+        self.app.active_window.evaluate_js.assert_called_once()
+        self.assertIn('Напоминаю: пропущенное.', self.app.active_window.evaluate_js.call_args.args[0])
+        self.assertEqual(self.app._pending_ui_dialogs, [])
+
+
 class SaveApiSettings(AppTestCase):
     def save(self, payload, current=None):
         current = dict(config.DEFAULT_SETTINGS if current is None else current)

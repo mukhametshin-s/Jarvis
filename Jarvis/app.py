@@ -66,6 +66,9 @@ tray_icon = None
 pending_action = None
 pending_until = 0
 window_visible = True
+window_loaded = False
+_pending_ui_dialogs = []
+_ui_dialog_lock = threading.Lock()
 
 SECRET_MASK = "••••••••"
 _SECRET_KEYS = ("gemini_api_key", "openrouter_api_key")
@@ -223,17 +226,41 @@ def update_ui_state(state: str, text: str = ""):
             pass
 
 
+def _append_ui_dialog(author: str, message: str):
+    if not active_window:
+        return
+    try:
+        safe_author = json.dumps(str(author), ensure_ascii=False)
+        safe_message = json.dumps(str(message), ensure_ascii=False)
+        now_time = datetime.datetime.now().strftime("%H:%M:%S")
+        safe_time = json.dumps(now_time)
+        active_window.evaluate_js(f"window.appendMessage({safe_author}, {safe_message}, {safe_time});")
+    except Exception:
+        pass
+
+
 def set_ui_dialog(author: str, message: str):
-    """Выводит реплику в поле единого диалога."""
-    if active_window:
-        try:
-            safe_author = json.dumps(author, ensure_ascii=False)
-            safe_message = json.dumps(message, ensure_ascii=False)
-            now_time = datetime.datetime.now().strftime("%H:%M:%S")
-            safe_time = json.dumps(now_time)
-            active_window.evaluate_js(f"window.appendMessage({safe_author}, {safe_message}, {safe_time});")
-        except Exception:
-            pass
+    """Выводит реплику в поле единого диалога, не теряя её до загрузки HTML."""
+    with _ui_dialog_lock:
+        if not window_loaded:
+            # Напоминание может прийти раньше WebView: голос уже сработал,
+            # поэтому текст нужно отложить, а не молча потерять.
+            _pending_ui_dialogs.append((str(author), str(message)))
+            if len(_pending_ui_dialogs) > 100:
+                del _pending_ui_dialogs[:-100]
+            return
+        _append_ui_dialog(author, message)
+
+
+def _on_window_loaded():
+    global window_loaded
+    with _ui_dialog_lock:
+        window_loaded = True
+        print("✅ Интерфейс загружен.")
+        pending = list(_pending_ui_dialogs)
+        _pending_ui_dialogs.clear()
+        for author, message in pending:
+            _append_ui_dialog(author, message)
 
 
 class JarvisJsApi:
@@ -782,8 +809,9 @@ WEBVIEW2_URL = "https://go.microsoft.com/fwlink/p/?LinkId=2124703"
 
 
 def main():
-    global active_window
+    global active_window, window_loaded
 
+    window_loaded = False
     if not acquire_single_instance():
         message_box("Jarvis уже запущен. Значок ассистента находится в области уведомлений рядом с часами.")
         return
@@ -804,7 +832,7 @@ def main():
         background_color="#02060d"
     )
 
-    active_window.events.loaded += lambda: print("✅ Интерфейс загружен.")
+    active_window.events.loaded += _on_window_loaded
 
     # Фоновый автозапуск Ollama, если она выбрана провайдером
     try:

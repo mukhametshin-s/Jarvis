@@ -4,7 +4,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-from assistant import commands
+from assistant import commands, file_ops
 
 
 class LastFoundContext(unittest.TestCase):
@@ -22,6 +22,9 @@ class LastFoundContext(unittest.TestCase):
             patcher = patch.object(commands, target, value)
             patcher.start()
             self.addCleanup(patcher.stop)
+        patcher = patch.object(file_ops, 'wide_search_roots', lambda: [])
+        patcher.start()
+        self.addCleanup(patcher.stop)
         self.file = self.dir / 'Пятница.txt'
         self.file.write_text('x')
 

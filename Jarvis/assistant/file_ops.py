@@ -26,17 +26,17 @@ _ORDINAL_STEMS = {
 }
 
 _VERB = r"(?:открой|открыть|покажи|показать|удали|удалить|переименуй|переименовать)"
-_KIND = r"(?:папку|папка|папки|файл|файлы|файла|объект|номер|под номером)"
+_KIND = r"(?:папку|папки|папка|файлы|файла|файл|объекты|объекта|объект|номер|под номером)"
 _SELECT_RE = re.compile(
     rf"(?P<verb>{_VERB})\s+(?:{_KIND}\s+)*(?P<pos>\d+|[а-я]+)"
-    rf"(?:\s+(?:папку|папка|файл|файлы|объект))?(?:\s+в\s+(?P<new>.+))?"
+    rf"(?:\s+(?:папку|папки|папка|файлы|файла|файл|объекты|объекта|объект))?(?:\s+в\s+(?P<new>.+))?"
     , re.IGNORECASE)
 _FIND_RE = re.compile(
-    r"(?:найди|найти|поищи|ищи)(?:те)?\s+(?P<all>все\s+)?(?P<kind>папку|папки|папка|файл|файлы|файла)?\s*(?P<name>.+)"
+    r"(?:найди|найти|поищи|ищи)(?:те)?\s+(?P<all>все\s+)?(?:(?P<kind>папку|папки|папка|файлы|файла|файл|объекты|объекта|объект)\s+)?(?P<name>.+)"
     , re.IGNORECASE)
-_DELETE_RE = re.compile(r"(?:удали|удалить|сотри)\s+(?P<kind>файл|файлы|папку|папка|объект)\s+(?P<name>.+)", re.IGNORECASE)
+_DELETE_RE = re.compile(r"(?:удали|удалить|сотри)\s+(?P<kind>файлы|файла|файл|папку|папки|папка|объекты|объекта|объект)\s+(?P<name>.+)", re.IGNORECASE)
 _RENAME_RE = re.compile(
-    r"переименуй(?:те)?\s+(?:(?P<kind>файл|папку|папка|объект)\s+)?(?P<old>.+?)\s+в\s+(?P<new>.+)"
+    r"переименуй(?:те)?\s+(?:(?P<kind>файлы|файла|файл|папку|папки|папка|объекты|объекта|объект)\s+)?(?P<old>.+?)\s+в\s+(?P<new>.+)"
     , re.IGNORECASE)
 _PATH_RE = re.compile(
     r"(?:найди|покажи|скажи)?\s*(?:путь|дорогу)\s+(?:к|до)\s+(?:файлу\s+|папке\s+|папке\s+|файлу\s+)?(?P<name>.+)"
@@ -82,7 +82,7 @@ def parse_selection(text):
         action = "open"
     new_name = clean_name(match.group("new")) if match.group("new") else None
     if action == "rename" and not new_name:
-        return None
+        new_name = None
     return action, index, new_name
 
 
@@ -124,6 +124,8 @@ def parse_path_request(text):
     if not match:
         return None
     name = clean_name(match.group("name") or match.group("name2"))
+    # Во фразе «где лежит файл X» слово «файл» — тип объекта, а не часть имени.
+    name = re.sub(r"^(?:файл|файлы|папка|папку|объект)\s+", "", name, flags=re.IGNORECASE)
     return name or None
 
 
@@ -193,6 +195,21 @@ def _add(found, seen, path, is_dir, accept, limit):
 def _sorted(found, wanted):
     # Порядок стабильный: сначала лучшее совпадение имени, затем путь поменьше и по алфавиту.
     return sorted(found, key=lambda p: (_score(wanted, p.name), len(p.parts), str(p).lower()))
+
+
+def merge_matches(groups, query, limit=MAX_MATCHES):
+    """Объединяет результаты разных корней без повторов и сохраняет рейтинг имён."""
+    wanted = _key(clean_name(query))
+    seen = set()
+    merged = []
+    for group in groups:
+        for path in group:
+            key = os.path.normcase(str(path))
+            if key in seen:
+                continue
+            seen.add(key)
+            merged.append(Path(path))
+    return _sorted(merged, wanted)[:limit]
 
 
 def wide_search_roots():

@@ -1827,7 +1827,13 @@ def _answer_pending_reminder(text):
     parsed = parse_time_ru(phrase)
 
     if parsed is None:
-        # Это не ответ про время: вопрос снимаем, фраза обрабатывается как обычная команда.
+        # Неправильное время не должно молча превращаться в «без напоминания».
+        # Повторный вопрос остаётся открытым; посторонняя команда его отменяет.
+        if re.search(r"\d|час|минут|утр|дн|вечер|ноч|половин", phrase):
+            return Reply(
+                "Не поняла время. Скажите, например: «в 15:30», «в 3 вечера» "
+                "или «без напоминания»."
+            )
         _pending_reminder = None
         return None
 
@@ -1980,7 +1986,9 @@ def add_task_from_panel(task_text, day_iso, time_text=""):
     time_text = str(time_text or "").strip()
 
     if time_text:
-        parsed = parse_time_ru(time_text)
+        # HTML time всегда использует 24-часовой формат, даже «03:00».
+        literal_24h = bool(re.fullmatch(r"\d{1,2}:\d{2}", time_text))
+        parsed = parse_time_ru(time_text, literal_24h=literal_24h)
         if parsed is None:
             return {"ok": False, "message": "Не поняла время напоминания."}
         remind_at = combine(day, parsed[0], parsed[1])
@@ -2036,9 +2044,14 @@ def pop_due_reminders(now=None):
     with FILE_LOCK:
 
         tasks = load_tasks()
+        # У старых заданий может не быть id. Выдаём его до clear_fired,
+        # иначе несколько задач без id воспримутся как одна и сотрут чужое расписание.
+        ids_changed = day_tasks.ensure_ids(tasks)
         due = day_tasks.due_reminders(tasks, now)
 
         if not due:
+            if ids_changed:
+                save_tasks(tasks)
             return []
 
         fired = [dict(task) for task in due]
@@ -2132,6 +2145,17 @@ def _unique_paths(paths):
     return result
 
 
+def _onedrive_paths():
+    """Корни OneDrive: переменные профиля и стандартный каталог внутри home."""
+    candidates = []
+    for variable in ("OneDrive", "OneDriveConsumer", "OneDriveCommercial"):
+        value = os.environ.get(variable)
+        if value:
+            candidates.append(Path(value))
+    candidates.append(Path.home() / "OneDrive")
+    return _unique_paths(candidates)
+
+
 def known_folder_paths(index):
     """Все существующие варианты расположения одной из папок _KNOWN_FOLDERS."""
     _, folder_id, fallbacks = _KNOWN_FOLDERS[index]
@@ -2139,10 +2163,14 @@ def known_folder_paths(index):
     shell_path = _shell_known_folder(folder_id)
     if shell_path:
         candidates.append(Path(shell_path))
-    for base in _profile_bases():
-        candidates.extend(base / name for name in fallbacks)
-    if not folder_id and not fallbacks:
-        candidates.append(Path.home())
+    if index == 6:
+        # OneDrive — это корень облачной папки, а не вложенная «OneDrive/OneDrive».
+        candidates.extend(_onedrive_paths())
+    else:
+        for base in _profile_bases():
+            candidates.extend(base / name for name in fallbacks)
+        if not folder_id and not fallbacks:
+            candidates.append(Path.home())
     return [path for path in _unique_paths(candidates) if path.is_dir()]
 
 
@@ -2174,7 +2202,7 @@ def find_known_folder(name):
 
 def _default_search_roots():
     roots = []
-    for index in range(6):  # от «Рабочего стола» до «Видео»; OneDrive целиком не обходим
+    for index in range(7):  # Рабочий стол … Видео и корень OneDrive
         roots.extend(known_folder_paths(index))
     home = Path.home()
     roots.extend(
@@ -2700,11 +2728,12 @@ def open_folder_reply(name):
 
 
 def format_file_search_results(
-    query
+    query, *, include_wide=False
 ):
 
-    results = search_files(
-        query
+    results = (
+        _search_everywhere(query, "все")
+        if include_wide else search_files(query)
     )
 
     if not results:
@@ -2735,26 +2764,15 @@ def format_file_search_results(
             f"{path.name}."
         )
 
-    if folders:
-
-        found_word = plural(len(results), "объект", "объекта", "объектов")
-
-        return (
-            f"Нашёл {len(results)} {found_word}. "
-            f"Самый подходящий: "
-            f"{results[0].name}, "
-            f"{'папка' if results[0].is_dir() else 'в папке'} "
-            f"{results[0].name if results[0].is_dir() else results[0].parent.name}."
-        )
-
-    found_word = plural(len(results), "файл", "файла", "файлов")
-
-    return (
-        f"Нашёл {len(results)} {found_word}. "
-        f"Самый подходящий: "
-        f"{results[0].name}, "
-        f"папка {results[0].parent.name}."
-    )
+    if len(results) > 1:
+        _remember_list(results)
+        if folders and len(folders) == len(results):
+            kind = "папка"
+        elif not folders:
+            kind = "файл"
+        else:
+            kind = "все"
+        return _list_reply(results, kind, query)
 
 
 # =========================================================
@@ -2763,6 +2781,11 @@ def format_file_search_results(
 
 _last_list = []
 _last_list_time = 0.0
+
+# «Переименуй вторую» без нового имени: ждём название и не теряем выбранный пункт.
+_pending_rename = None
+_pending_rename_time = 0.0
+_RENAME_ANSWER_SECONDS = 60
 
 _FILE_KIND_WORDS = {"папку": "папка", "папки": "папка", "папка": "папка",
                     "файл": "файл", "файлы": "файл", "файла": "файл"}
@@ -2783,27 +2806,45 @@ def _current_list():
 
 
 def _search_everywhere(query, kind):
-    """Сначала стандартные места (быстро), затем весь диск с ограничением по времени."""
-    matches = file_ops.find_by_name(query, SEARCH_ROOTS, kind=kind)
+    """Ищет во всех стандартных местах и во всём диске/домашней папке.
 
-    if not matches:
-        matches = file_ops.find_by_name(
-            query,
-            file_ops.wide_search_roots(),
-            kind=kind,
-            deadline=time.monotonic() + file_ops.WIDE_SEARCH_SECONDS,
-        )
+    Стандартные корни дают быстрый результат, но не должны скрывать такое же
+    имя вне них: список должен содержать все найденные совпадения. Повторные
+    корни пропускаем, а общий список снова сортируем и ограничиваем MAX_MATCHES.
+    """
+    standard_roots = _unique_paths(SEARCH_ROOTS)
+    matches = file_ops.find_by_name(query, standard_roots, kind=kind)
 
-    return matches
+    standard_keys = {os.path.normcase(str(root)) for root in standard_roots}
+    wide_roots = [
+        Path(root) for root in file_ops.wide_search_roots()
+        if os.path.normcase(str(root)) not in standard_keys
+    ]
+    wide_matches = file_ops.find_by_name(
+        query,
+        wide_roots,
+        kind=kind,
+        deadline=time.monotonic() + file_ops.WIDE_SEARCH_SECONDS,
+    )
+
+    return file_ops.merge_matches((matches, wide_matches), query)
 
 
-def _list_reply(matches, kind, query, hint=None):
-    """Нумерованный список: в окне — с родительской папкой, голосом — только названия."""
+def _list_reply(matches, kind, query, hint=None, *, full_paths=False):
+    """Нумерованный список: в окне — с родительской папкой, голосом — только названия.
+
+    При прямом запросе пути в тексте показываются полные пути. Обычный список
+    по-прежнему не раскрывает их ни в тексте, ни в голосе.
+    """
     noun = kind if kind != "все" else "объект"
     header = f"Нашла {file_ops.count_phrase(len(matches), noun)} с именем {query}."
     if hint is None:
         hint = "Скажите, например: «открой вторую», «удали первую» или «переименуй первую в …»."
-    text = header + "\n" + "\n".join(file_ops.numbered_lines(matches)) + "\n" + hint
+    if full_paths:
+        lines = [f"{number}. {path}" for number, path in enumerate(matches, start=1)]
+    else:
+        lines = file_ops.numbered_lines(matches)
+    text = header + "\n" + "\n".join(lines) + "\n" + hint
     spoken = header + " " + file_ops.spoken_list(matches) + " " + hint
     return Reply(text, spoken=spoken)
 
@@ -2866,10 +2907,70 @@ def _selection_reply(action, index, new_name):
         _remember_found(path)
         return delete_last_found_reply()
 
+    if action == "rename" and new_name is None:
+        global _pending_rename, _pending_rename_time
+        _pending_rename = {"path": path, "index": index}
+        _pending_rename_time = time.monotonic()
+        _remember_found(path)
+        return Reply(
+            f"Какое новое имя должно быть у {path.name}? "
+            "Скажите «в [новое имя]» или «отмена»."
+        )
+
     ok, target, message = file_ops.rename_path(path, new_name)
     if ok:
         items[index - 1] = target
         _remember_found(target)
+    return message
+
+
+def _answer_pending_rename(text):
+    """Ответ на вопрос о новом имени после выбора пункта списка."""
+    global _pending_rename, _pending_rename_time
+
+    if _pending_rename is None:
+        return None
+    if time.monotonic() - _pending_rename_time > _RENAME_ANSWER_SECONDS:
+        _pending_rename = None
+        return None
+
+    raw = str(text or "").strip()
+    phrase = normalize_text(raw).strip(" .!?,")
+    if re.fullmatch(r"(?:нет|отмена|отмени|не надо|не нужно)", phrase):
+        _pending_rename = None
+        return "Хорошо, не переименовываю."
+
+    # Не превращаем следующую команду в название файла.
+    command_like = re.match(
+        r"^(?:открой|открыть|удали|удалить|переименуй|переименовать|"
+        r"найди|найти|добавь|отметь|покажи|скажи)\b",
+        phrase,
+    ) or intent.parse(phrase) is not None
+    # Ответ после этого вопроса всегда трактуем как новое имя: в нём могут
+    # быть цифры («Отчёт 15»), а не только как время.
+    if command_like:
+        _pending_rename = None
+        return None
+
+    if re.match(r"^в\s+", raw, flags=re.IGNORECASE):
+        new_name = file_ops.clean_name(re.sub(r"^в\s+", "", raw, flags=re.IGNORECASE))
+    else:
+        new_name = file_ops.clean_name(raw)
+    if not new_name:
+        return "Назовите новое имя или скажите «отмена»."
+
+    path = _pending_rename["path"]
+    if not path.exists():
+        _pending_rename = None
+        return "Этого файла или папки уже нет на месте."
+
+    ok, target, message = file_ops.rename_path(path, new_name)
+    if ok:
+        for index, item in enumerate(_last_list):
+            if item == path:
+                _last_list[index] = target
+        _remember_found(target)
+        _pending_rename = None
     return message
 
 
@@ -2919,7 +3020,7 @@ def _path_reply(name):
 
     _remember_found(matches[0])
     _remember_list(matches)
-    return _list_reply(matches, "все", name)
+    return _list_reply(matches, "все", name, full_paths=True)
 
 
 def _file_command_reply(text):
@@ -3070,7 +3171,10 @@ _FOLDER_REQUEST_RE = re.compile(
     r"(?:мне\s+)?(?:папк\w*|директори\w*|каталог\w*)\s+(?P<name>.+)"
 )
 _FOLDER_PLACE_TAIL_RE = re.compile(
-    r"\s+(?:на|в)\s+(?:компьютере|компе|пк|ноутбуке|диске|моих файлах)$"
+    r"\s+(?:на|в)\s+(?:компьютере|компе|пк|ноутбуке|диске|моих файлах|"
+    r"документах|загрузках|рабочем столе|изображениях|музыке|видео|"
+    r"onedrive|one drive|ван драйве|ондрайве|домашней папке)$",
+    re.IGNORECASE,
 )
 
 
@@ -3649,7 +3753,7 @@ def _handle_search(command):
 
     if place == "files":
 
-        return format_file_search_results(query)
+        return format_file_search_results(query, include_wide=True)
 
     if place in ("", "web", "google", "yandex"):
 
@@ -3823,6 +3927,12 @@ def handle_command(text):
     if reminder_answer is not None:
 
         return reminder_answer
+
+    rename_answer = _answer_pending_rename(raw_text)
+
+    if rename_answer is not None:
+
+        return rename_answer
 
     # =====================================================
     # ФАЙЛЫ И ПАПКИ ПО ИМЕНИ
@@ -4105,13 +4215,14 @@ def handle_command(text):
         "добавь задачу"
     ):
 
-        task = text[
-            len("добавь задачу"):
-        ].strip()
-
-        if task.startswith(":"):
-
-            task = task[1:].strip()
+        # Берём название из исходной фразы, чтобы регистр имён не терялся.
+        task = re.sub(
+            r"^добавь\s+задачу\s*:?\s*",
+            "",
+            intent.fix_keyboard_layout(raw_text),
+            count=1,
+            flags=re.IGNORECASE,
+        ).strip()
 
         return add_task(
             task

@@ -35,6 +35,8 @@ class Base(unittest.TestCase):
             patch.object(commands, "_pending_delete", None),
             patch.object(commands, "_last_list", []),
             patch.object(commands, "_last_list_time", 0.0),
+            patch.object(commands, "_pending_rename", None),
+            patch.object(commands, "_pending_rename_time", 0.0),
             patch.object(commands, "_pending_reminder", None),
             patch.object(commands, "_pending_reminder_time", 0.0),
             patch.object(commands, "_last_screenshot", None),
@@ -82,6 +84,28 @@ class RuTime(unittest.TestCase):
     def test_not_a_time(self):
         for text in ("привет", "в 25", "купить хлеб", ""):
             self.assertIsNone(ru_time.parse_time_ru(text), text)
+
+    def test_invalid_numeric_minutes_are_rejected(self):
+        for text in ("в 15:75", "в 3:75 вечера", "в 15:5", "в 15:005", "в 15:30:45", "в 15:-1", "в 15:abc"):
+            with self.subTest(text=text):
+                self.assertIsNone(ru_time.parse_time_ru(text))
+
+    def test_half_first_uses_morning_evening_context(self):
+        cases = {
+            "в половине первого": (12, 30),
+            "в половине первого дня": (12, 30),
+            "в половине первого вечера": (12, 30),
+            "в половине первого утра": (0, 30),
+            "в половине первого ночи": (0, 30),
+        }
+        for text, expected in cases.items():
+            with self.subTest(text=text):
+                self.assertEqual(ru_time.parse_time_ru(text), expected)
+
+    def test_time_before_date_is_not_confused_with_date(self):
+        self.assertEqual(ru_time.parse_time_ru("в 15:30 на 25 декабря"), (15, 30))
+        self.assertEqual(ru_time.parse_time_ru("в 15:30 в пятницу"), (15, 30))
+        self.assertEqual(ru_time.parse_time_ru("в 15 на 25 декабря"), (15, 0))
 
     def test_date_phrases_and_task_text_kept(self):
         self.assertEqual(ru_time.parse_date_ru("Купить хлеб на завтра", T), (T + timedelta(1), "Купить хлеб"))
@@ -137,12 +161,35 @@ class ReplyAndSearch(Base):
         self.assertIn("Открываю", commands.handle_command("найди папку jarvis"))
         self.assertEqual(self.started, [str(folder)])
 
+    def test_standard_place_tail_is_not_part_of_name(self):
+        (folder,) = self.make_dirs("Документы/minecraft")
+        reply = commands.handle_command("найди папку minecraft в документах")
+        self.assertIn("Открываю", reply)
+        self.assertEqual(self.started, [str(folder)])
+
     def test_find_file_single_and_all_kinds(self):
         self.make_file("Документы/Пятница.txt")
         self.assertIn("Нашёл", commands.handle_command("найди файл Пятница"))
         self.make_dirs("Пятница папка")
         everything = commands.handle_command("найди все Пятница")
         self.assertIn("Нашла 2 объекта", everything)
+
+    def test_plural_file_kind_is_not_split_into_name(self):
+        self.make_file("A/minecraft.txt")
+        self.make_file("B/minecraft.doc")
+        reply = commands.handle_command("найди файлы minecraft")
+        self.assertIn("Нашла 2 файла", reply)
+        self.assertNotIn("ы minecraft", reply)
+
+    def test_generic_local_search_also_has_numbered_list(self):
+        self.make_dirs("A/minecraft")
+        wide = self.root / "wide"
+        (wide / "B" / "minecraft").mkdir(parents=True)
+        with patch.object(file_ops, "wide_search_roots", lambda: [wide]):
+            reply = commands.handle_command("найди мой minecraft")
+        self.assertIn("Нашла 2 папки", reply)
+        self.assertIn("1. minecraft", reply)
+        self.assertIn("2. minecraft", reply)
 
     def test_not_found(self):
         self.assertIn("Не нашла папку", commands.handle_command("найди папку несуществующая"))
@@ -161,6 +208,16 @@ class ReplyAndSearch(Base):
         with patch.object(file_ops, "wide_search_roots", lambda: [wide]):
             reply = commands.handle_command("найди папку minecraft")
         self.assertIn("Открываю", reply)
+
+    def test_wide_search_combines_standard_matches_and_substrings(self):
+        self.make_dirs("standard/minecraft launcher")
+        wide = self.root / "wide"
+        (wide / "deep" / "minecraft").mkdir(parents=True)
+        with patch.object(file_ops, "wide_search_roots", lambda: [wide]):
+            reply = commands.handle_command("найди папку minecraft")
+        self.assertIn("Нашла 2 папки", reply)
+        self.assertIn("1. minecraft", reply)
+        self.assertIn("2. minecraft", reply)
 
 
 # ---------------------------------------------------------------- выбор по номеру
@@ -201,6 +258,22 @@ class SelectionByNumber(Base):
         # список обновлён: «открой вторую» открывает новую папку
         commands.handle_command("открой вторую")
         self.assertEqual(self.started[-1], str(self.folders[1].parent / "Отчёты"))
+
+    def test_rename_second_without_name_asks_then_renames(self):
+        reply = commands.handle_command("переименуй вторую")
+        self.assertIn("новое имя", reply.lower())
+        self.assertTrue(self.folders[1].exists())
+        reply = commands.handle_command("в Отчёты 15")
+        self.assertIn("Переименовала", reply)
+        self.assertTrue((self.folders[1].parent / "Отчёты 15").is_dir())
+        commands.handle_command("открой вторую")
+        self.assertEqual(self.started[-1], str(self.folders[1].parent / "Отчёты 15"))
+
+    def test_rename_selection_can_be_cancelled(self):
+        commands.handle_command("переименуй вторую")
+        self.assertEqual(commands.handle_command("отмена"), "Хорошо, не переименовываю.")
+        self.assertTrue(self.folders[1].exists())
+        self.assertIsNone(commands._pending_rename)
 
     def test_missing_item_reports_gone(self):
         self.folders[0].rmdir()
@@ -264,7 +337,10 @@ class DeleteAndRenameByName(Base):
         self.assertIn(str(path), spoken_text(reply))
         self.make_file("Другое/Пятница.doc")
         many = commands.handle_command("найди путь к файлу пятница")
+        self.assertIn(str(self.search), str(many))
         self.assertNotIn(str(self.search), spoken_text(many))
+        with_kind = commands.handle_command("где лежит файл пятница")
+        self.assertIn(str(self.search), str(with_kind))
 
 
 # ---------------------------------------------------------------- задания по дням
@@ -289,6 +365,11 @@ class DayTasks(Base):
         self.assertEqual([t["text"] for t in data["tasks"]], ["старая"])
         self.assertTrue(data["tasks"][0]["id"])  # id выдан и сохранён
 
+    def test_voice_task_keeps_original_case(self):
+        commands.handle_command("добавь задачу Позвонить Ивану на завтра")
+        commands.handle_command("без напоминания")
+        self.assertEqual(self.stored_tasks()[0]["text"], "Позвонить Ивану")
+
     def test_checkbox_completes_and_speaks_phrase(self):
         commands.handle_command("добавь задачу полить цветы на завтра")
         commands.handle_command("без напоминания")
@@ -310,9 +391,16 @@ class DayTasks(Base):
         self.assertTrue(result["ok"])
         self.assertEqual(commands.add_task_from_panel("   ", "", "")["ok"], False)
         self.assertEqual(commands.add_task_from_panel("x", "", "25 часов")["ok"], False)
+        self.assertEqual(commands.add_task_from_panel("x", "", "15:75")["ok"], False)
+        self.assertEqual(commands.add_task_from_panel("x", "", "15:5")["ok"], False)
         stored = self.stored_tasks()[0]
         self.assertEqual(stored["text"], "сходить в банк")
         self.assertTrue(stored["remind_at"].endswith("T15:00"))
+
+    def test_panel_time_is_literal_24h(self):
+        result = commands.add_task_from_panel("ночная задача", T.isoformat(), "03:00")
+        self.assertTrue(result["ok"])
+        self.assertTrue(self.stored_tasks()[0]["remind_at"].endswith("T03:00"))
 
     def test_today_list_text_unchanged(self):
         commands.add_task("сегодняшняя задача")
@@ -347,6 +435,14 @@ class Reminders(Base):
         commands.handle_command("добавь задачу без времени на завтра")
         self.assertEqual(commands.handle_command("нет"), "Хорошо, без напоминания.")
         self.assertNotIn("remind_at", self.stored_tasks()[0])
+
+    def test_invalid_time_keeps_question_and_does_not_save(self):
+        commands.handle_command("добавь задачу тест на завтра")
+        reply = commands.handle_command("в 15:75")
+        self.assertIn("Не поняла время", reply)
+        self.assertNotIn("remind_at", self.stored_tasks()[0])
+        self.assertIsNotNone(commands._pending_reminder)
+        self.assertEqual(commands.handle_command("в 15:30"), "Хорошо, напомню на завтра в 15:30.")
 
     def test_other_command_cancels_question(self):
         commands.handle_command("добавь задачу что-то на завтра")
@@ -391,12 +487,26 @@ class Reminders(Base):
         day_tasks.complete(task)
         self.assertNotIn("remind_at", task)
 
+    def test_legacy_due_task_does_not_clear_future_schedule(self):
+        past = datetime(2026, 12, 25, 16, 0)
+        future = datetime(2026, 12, 26, 16, 0)
+        (self.tasks_dir / "tasks.json").write_text(json.dumps([
+            {"text": "due", "remind_at": past.isoformat(timespec="minutes"), "done": False},
+            {"text": "future", "remind_at": future.isoformat(timespec="minutes"), "done": False},
+        ]), encoding="utf-8")
+        due = commands.pop_due_reminders(past)
+        self.assertEqual([task["text"] for task in due], ["due"])
+        stored = self.stored_tasks()
+        self.assertNotIn("remind_at", stored[0])
+        self.assertEqual(stored[1]["remind_at"], future.isoformat(timespec="minutes"))
+        self.assertTrue(all(task.get("id") for task in stored))
+
 
 class GuiWiring(unittest.TestCase):
     def test_tasks_button_and_api_names(self):
         html = (Path(__file__).resolve().parent.parent / "gui" / "index.html").read_text(encoding="utf-8")
         for needle in ('id="tasksBtn"', 'title="Задания"', 'id="tasksModal"', "toggle_day_task",
-                       "get_day_tasks", "add_day_task", "Сегодня", "Завтра"):
+                       "get_day_tasks", "add_day_task", "Сегодня", "Завтра", '<svg viewBox="0 0 24 24"'):
             self.assertIn(needle, html)
 
 
