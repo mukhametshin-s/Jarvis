@@ -130,8 +130,9 @@ def _time_fragment(text):
 def parse_time_ru(text, *, literal_24h=False):
     """Разбирает время: «в 3 вечера» -> (15, 0), «в 15:30» -> (15, 30), «в половине четвёртого» -> (15, 30).
 
-    ``literal_24h`` нужен для поля ``type=time`` в окне: там «03:00» — это именно
-    три часа ночи, а не разговорное «в 3» без уточнения периода.
+    Числовой формат без предлога «в» («03:00», «3:00») воспринимается как
+    24-часовой. Разговорное правило «в 3» -> 15:00 сохраняется; ``literal_24h``
+    дополнительно отключает его для поля ``type=time`` в окне.
 
     Возвращает (часы, минуты) или None, если времени в фразе нет или поля времени
     заполнены некорректно. В формате с двоеточием/точкой минуты должны быть ровно
@@ -164,6 +165,13 @@ def parse_time_ru(text, *, literal_24h=False):
     # «в 3 часа дня» -> «в 3 дня»; «в час дня» -> «в 1 дня»
     t = re.sub(r"\bв час\b", "в 1", t)
     t = re.sub(r"\bчас(?:а|ов)?\b", " ", t)
+    # Без предлога «в» числовое время — уже 24-часовой формат. Например,
+    # «03:00» означает 3 часа ночи, а не разговорное «в 3» -> 15:00.
+    bare_numeric_clock = bool(
+        re.search(r"(?<!\w)\d{1,2}\s*[:.]\s*\d{2}(?!\d)", t)
+        and not re.search(r"(?:^|\s)(?:в|во)\s+(?=\d)", t)
+    )
+
     fragment = _time_fragment(t)
     fragment = _words_to_digits(fragment)
     numbers = [int(n) for n in re.findall(r"\d+", fragment)]
@@ -171,6 +179,9 @@ def parse_time_ru(text, *, literal_24h=False):
         return None
 
     first = re.search(r"\d+", fragment)
+    if first.start() and (fragment[first.start() - 1].isalnum() or fragment[first.start() - 1] == "_"):
+        # Не вытаскиваем время из «abc15:30»: цифры должны быть отдельным токеном.
+        return None
     hour_text = first.group(0)
     if len(hour_text) > 2:
         return None
@@ -210,7 +221,7 @@ def parse_time_ru(text, *, literal_24h=False):
         re.search(pattern, fragment)
         for pattern in (_UTRA, _DNYA, _VECHERA, _NOCHI)
     )
-    if not literal_24h or has_period:
+    if has_period or (not literal_24h and not bare_numeric_clock):
         hour = _apply_period(hour, fragment)
     if hour is None:
         return None

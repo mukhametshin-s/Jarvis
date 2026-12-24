@@ -86,9 +86,18 @@ class RuTime(unittest.TestCase):
             self.assertIsNone(ru_time.parse_time_ru(text), text)
 
     def test_invalid_numeric_minutes_are_rejected(self):
-        for text in ("в 15:75", "в 3:75 вечера", "в 15:5", "в 15:005", "в 15:30:45", "в 15:-1", "в 15:abc"):
+        for text in ("в 15:75", "в 3:75 вечера", "в 15:5", "в 15:005", "в 15:30:45", "в 15:-1", "в 15:abc",
+                     "abc15:30", "abc15", "x15:30", "15:30abc"):
             with self.subTest(text=text):
                 self.assertIsNone(ru_time.parse_time_ru(text))
+
+    def test_bare_numeric_clock_is_24h(self):
+        for text in ("03:00", "3:00", "03.00", "3.00", "03:00 на завтра"):
+            with self.subTest(text=text):
+                self.assertEqual(ru_time.parse_time_ru(text), (3, 0))
+        self.assertEqual(ru_time.parse_time_ru("в 3:00"), (15, 0))
+        self.assertEqual(ru_time.parse_time_ru("в 3:00", literal_24h=True), (3, 0))
+        self.assertEqual(ru_time.parse_time_ru("03:00 вечера"), (15, 0))
 
     def test_half_first_uses_morning_evening_context(self):
         cases = {
