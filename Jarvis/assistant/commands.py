@@ -16,7 +16,7 @@ import threading
 import time
 import webbrowser
 
-from datetime import datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from urllib.parse import quote_plus, urlparse
 
@@ -24,6 +24,9 @@ import psutil
 from PIL import ImageGrab
 
 from config import FILE_LOCK, load_tasks, plural, save_tasks
+from assistant import day_tasks, file_ops
+from assistant.reply import Reply
+from assistant.ru_time import combine, day_label, describe_date, format_time, parse_date_ru, parse_time_ru
 
 
 # =========================================================
@@ -1747,14 +1750,43 @@ def _is_division_by_zero(expression):
 MAX_TASKS = 200
 MAX_TASK_LEN = 300
 
+# Вопрос «во сколько напомнить?» после добавления задания.
+_pending_reminder = None
+_pending_reminder_time = 0.0
+REMINDER_ASK_SECONDS = 180
+_NO_REMINDER_RE = re.compile(
+    r"нет|не надо|не нужно|не нужна|не напоминай\w*|без напоминания|ничего|не стоит"
+)
 
-def add_task(task_text):
 
-    task_text = str(task_text or "").strip()[:MAX_TASK_LEN]
+def _today():
+    return datetime.now().date()
 
-    if not task_text:
+
+def _day_reply_text(text, day):
+    """«Добавил задачу: X на завтра.» — фраза о дне берётся из ru_time."""
+    phrase = describe_date(day, _today())
+    return f"Добавил задачу: {text} {phrase}."
+
+
+def add_task(task_text, day=None):
+    """Добавляет задание. День — из фразы («на завтра», «в пятницу»), иначе сегодня."""
+    global _pending_reminder, _pending_reminder_time
+
+    raw = str(task_text or "").strip()[:MAX_TASK_LEN]
+
+    if not raw:
 
         return "Не понял, какую задачу добавить."
+
+    found_day, rest = parse_date_ru(raw, _today())
+
+    if found_day is not None and rest:
+        raw = rest
+        day = found_day
+
+    if day is None:
+        day = _today()
 
     with FILE_LOCK:
 
@@ -1763,60 +1795,115 @@ def add_task(task_text):
         if len(tasks) >= MAX_TASKS:
             return "Список задач переполнен. Сначала отметьте старые задачи выполненными."
 
-        tasks.append(
-            {
-                "text": task_text,
-                "created": datetime.now().isoformat(
-                    timespec="minutes"
-                ),
-                "done": False
-            }
-        )
+        task = day_tasks.new_task(raw, day)
+        tasks.append(task)
+        save_tasks(tasks)
 
-        save_tasks(
-            tasks
-        )
+    _pending_reminder = {"id": task["id"]}
+    _pending_reminder_time = time.monotonic()
 
-    return (
-        f"Добавил задачу: {task_text}."
-    )
+    text = _day_reply_text(raw, day) + " Во сколько напомнить? Скажите время или «без напоминания»."
+    return Reply(text)
+
+
+def _answer_pending_reminder(text):
+    """Ответ на вопрос «во сколько напомнить». None — фраза не про напоминание."""
+    global _pending_reminder
+
+    if _pending_reminder is None:
+        return None
+
+    if time.monotonic() - _pending_reminder_time > REMINDER_ASK_SECONDS:
+        _pending_reminder = None
+        return None
+
+    phrase = normalize_text(text).strip(" .!?,")
+    task_id = _pending_reminder["id"]
+
+    if _NO_REMINDER_RE.fullmatch(phrase):
+        _pending_reminder = None
+        return Reply("Хорошо, без напоминания.")
+
+    parsed = parse_time_ru(phrase)
+
+    if parsed is None:
+        # Это не ответ про время: вопрос снимаем, фраза обрабатывается как обычная команда.
+        _pending_reminder = None
+        return None
+
+    hour, minute = parsed
+    now = datetime.now()
+
+    with FILE_LOCK:
+
+        tasks = load_tasks()
+        task = day_tasks.find_by_id(tasks, task_id)
+
+        if task is None or not day_tasks.is_active(task):
+            _pending_reminder = None
+            return Reply("Это задание уже выполнено или удалено, напоминание не нужно.")
+
+        when = combine(day_tasks.task_day(task, now.date()), hour, minute)
+        task["remind_at"] = when.isoformat(timespec="minutes")
+        save_tasks(tasks)
+
+    _pending_reminder = None
+
+    when_text = f"в {format_time(hour, minute)}"
+    if when.date() != now.date():
+        when_text = f"{describe_date(when.date(), now.date())} {when_text}"
+
+    if when <= now:
+        return Reply(f"Время уже прошло, напомню сразу. Задание: {task['text']}.")
+
+    return Reply(f"Хорошо, напомню {when_text}.")
+
+
+def _task_lines(tasks):
+    lines = []
+    for index, task in enumerate(tasks[:10], start=1):
+        when = day_tasks.reminder_of(task)
+        suffix = f" (напомню в {when.strftime('%H:%M')})" if when else ""
+        lines.append(f"{index}. {task['text']}{suffix}.")
+    return lines
+
+
+def _day_tasks_reply(day, title_empty, title_count):
+    tasks = day_tasks.active_on(load_tasks(), day, _today())
+
+    if not tasks:
+        return title_empty
+
+    result = title_count(len(tasks)) + " "
+
+    for line in _task_lines(tasks):
+        result += " " + line
+
+    return result
 
 
 def get_today_tasks():
 
-    tasks = load_tasks()
-
-    active = [
-        task
-        for task in tasks
-        if not task.get("done", False)
-    ]
-
-    if not active:
-
-        return "На сегодня задач нет."
-
-    result = (
-        f"У тебя {len(active)} "
-        + plural(
-            len(active),
-            "активная задача.",
-            "активные задачи.",
-            "активных задач."
-        )
+    return _day_tasks_reply(
+        _today(),
+        "На сегодня задач нет.",
+        lambda n: f"У тебя {n} " + plural(n, "активная задача.", "активные задачи.", "активных задач.")
     )
 
-    for index, task in enumerate(
-        active[:10],
-        start=1
-    ):
 
-        result += (
-            f" {index}. "
-            f"{task['text']}."
-        )
+def get_tomorrow_tasks():
 
-    return result
+    tomorrow = _today() + timedelta(days=1)
+
+    return _day_tasks_reply(
+        tomorrow,
+        "На завтра задач нет.",
+        lambda n: f"На завтра у тебя {n} " + plural(n, "задача.", "задачи.", "задач.")
+    )
+
+
+def _task_done_reply(task):
+    return Reply(f"Задание {task['text']} выполнено.")
 
 
 def complete_task(task_text):
@@ -1824,6 +1911,9 @@ def complete_task(task_text):
     task_text = normalize_text(
         task_text
     )
+
+    # «отметь задачу купить хлеб выполненной»: слово «задачу» — не часть названия
+    task_text = re.sub(r"^(?:задачу|задание|задача|задачи)\s+", "", task_text)
 
     if not task_text:
 
@@ -1835,7 +1925,7 @@ def complete_task(task_text):
 
         for task in tasks:
 
-            if task.get("done", False):
+            if not day_tasks.is_active(task):
 
                 continue
 
@@ -1843,42 +1933,123 @@ def complete_task(task_text):
                 task.get("text", "")
             ):
 
-                task["done"] = True
+                day_tasks.ensure_ids(tasks)
+                day_tasks.complete(task)
 
                 save_tasks(
                     tasks
                 )
 
-                return (
-                    f"Отметил выполненной: "
-                    f"{task['text']}."
-                )
+                return _task_done_reply(task)
 
     return (
         "Не нашёл такую активную задачу."
     )
 
 
-def get_tomorrow_tasks():
+def complete_task_by_id(task_id):
+    """Отметка чекбоксом в окне. Возвращает Reply или None, если задания уже нет среди активных."""
+    with FILE_LOCK:
 
-    tasks = load_tasks()
+        tasks = load_tasks()
+        day_tasks.ensure_ids(tasks)
+        task = day_tasks.find_by_id(tasks, task_id)
 
-    active = [
-        task
-        for task in tasks
-        if not task.get("done", False)
-    ]
+        if task is None or not day_tasks.is_active(task):
+            return None
 
-    if not active:
+        day_tasks.complete(task)
+        save_tasks(tasks)
 
-        return "На завтра задач нет."
+    return _task_done_reply(task)
 
-    return (
-        "На завтра пока нет "
-        "отдельно запланированных задач. "
-        "Активные задачи: "
-        f"{len(active)}."
-    )
+
+def add_task_from_panel(task_text, day_iso, time_text=""):
+    """Добавление из окна «Задания»: день и время приходят готовыми."""
+    text = str(task_text or "").strip()[:MAX_TASK_LEN]
+
+    if not text:
+        return {"ok": False, "message": "Напишите текст задания."}
+
+    try:
+        day = date.fromisoformat(str(day_iso or ""))
+    except ValueError:
+        day = _today()
+
+    remind_at = None
+    time_text = str(time_text or "").strip()
+
+    if time_text:
+        parsed = parse_time_ru(time_text)
+        if parsed is None:
+            return {"ok": False, "message": "Не поняла время напоминания."}
+        remind_at = combine(day, parsed[0], parsed[1])
+
+    with FILE_LOCK:
+
+        tasks = load_tasks()
+
+        if len(tasks) >= MAX_TASKS:
+            return {"ok": False, "message": "Список задач переполнен."}
+
+        tasks.append(day_tasks.new_task(text, day, remind_at))
+        save_tasks(tasks)
+
+    return {"ok": True, "message": "Задание добавлено."}
+
+
+def list_day_tasks(offset=0):
+    """Задания на день (0 — сегодня, 1 — завтра, …) для окна."""
+    today = _today()
+    day = today + timedelta(days=max(0, int(offset or 0)))
+
+    with FILE_LOCK:
+
+        tasks = load_tasks()
+        if day_tasks.ensure_ids(tasks):
+            save_tasks(tasks)
+
+    active_today = len(day_tasks.active_on(tasks, today, today))
+    items = []
+
+    for task in day_tasks.active_on(tasks, day, today):
+        when = day_tasks.reminder_of(task)
+        items.append({
+            "id": task.get("id", ""),
+            "text": task.get("text", ""),
+            "time": when.strftime("%H:%M") if when else "",
+        })
+
+    return {
+        "day": day.isoformat(),
+        "label": day_label(day, today),
+        "offset": int(offset or 0),
+        "active_today": active_today,
+        "tasks": items,
+    }
+
+
+def pop_due_reminders(now=None):
+    """Напоминания, время которых наступило. Расписание очищается, задание остаётся активным."""
+    now = now or datetime.now()
+
+    with FILE_LOCK:
+
+        tasks = load_tasks()
+        due = day_tasks.due_reminders(tasks, now)
+
+        if not due:
+            return []
+
+        fired = [dict(task) for task in due]
+        day_tasks.clear_fired(tasks, {task.get("id") for task in due})
+        save_tasks(tasks)
+
+    return fired
+
+
+def reminder_message(task):
+    return Reply(f"Напоминаю: {task.get('text', '')}.")
 
 
 # =========================================================
@@ -2584,6 +2755,203 @@ def format_file_search_results(
         f"{results[0].name}, "
         f"папка {results[0].parent.name}."
     )
+
+
+# =========================================================
+# ФАЙЛЫ: НАЙДИ / ВЫБЕРИ ПО НОМЕРУ / УДАЛИ / ПЕРЕИМЕНУЙ
+# =========================================================
+
+_last_list = []
+_last_list_time = 0.0
+
+_FILE_KIND_WORDS = {"папку": "папка", "папки": "папка", "папка": "папка",
+                    "файл": "файл", "файлы": "файл", "файла": "файл"}
+
+
+def _remember_list(paths):
+    global _last_list, _last_list_time
+
+    _last_list = list(paths)
+    _last_list_time = time.time()
+
+
+def _current_list():
+    """Последний нумерованный список, если он ещё свежий."""
+    if not _last_list or time.time() - _last_list_time > file_ops.LIST_TTL_SECONDS:
+        return None
+    return _last_list
+
+
+def _search_everywhere(query, kind):
+    """Сначала стандартные места (быстро), затем весь диск с ограничением по времени."""
+    matches = file_ops.find_by_name(query, SEARCH_ROOTS, kind=kind)
+
+    if not matches:
+        matches = file_ops.find_by_name(
+            query,
+            file_ops.wide_search_roots(),
+            kind=kind,
+            deadline=time.monotonic() + file_ops.WIDE_SEARCH_SECONDS,
+        )
+
+    return matches
+
+
+def _list_reply(matches, kind, query, hint=None):
+    """Нумерованный список: в окне — с родительской папкой, голосом — только названия."""
+    noun = kind if kind != "все" else "объект"
+    header = f"Нашла {file_ops.count_phrase(len(matches), noun)} с именем {query}."
+    if hint is None:
+        hint = "Скажите, например: «открой вторую», «удали первую» или «переименуй первую в …»."
+    text = header + "\n" + "\n".join(file_ops.numbered_lines(matches)) + "\n" + hint
+    spoken = header + " " + file_ops.spoken_list(matches) + " " + hint
+    return Reply(text, spoken=spoken)
+
+
+def _find_reply(kind_word, query, *, explicit_all=False):
+    """«найди папку X», «найди файл X», «найди все X»."""
+    kind = _FILE_KIND_WORDS.get(kind_word, "все") if kind_word else "все"
+    matches = _search_everywhere(query, kind)
+
+    if not matches:
+        if kind == "все":
+            return f"Ничего не нашла по запросу {query}."
+        return f"Не нашла {'папку' if kind == 'папка' else 'файл'} {query}."
+
+    if len(matches) == 1:
+        path = matches[0]
+        _remember_found(path)
+
+        if path.is_dir():
+            if _startfile(str(path.resolve())):
+                return f"Открываю папку {path.name}."
+            return f"Не получилось открыть папку {path.name}."
+
+        return f"Нашёл один файл. {path.parent.name}, {path.name}."
+
+    _remember_found(matches[0])
+    _remember_list(matches)
+    return _list_reply(matches, kind, query)
+
+
+def _selection_reply(action, index, new_name):
+    """Действие над пунктом списка. None — списка нет, фраза обрабатывается дальше."""
+    items = _current_list()
+
+    if items is None:
+        return None
+
+    if index > len(items):
+        return f"В списке всего {len(items)}. Назовите номер от 1 до {len(items)}."
+
+    path = items[index - 1]
+
+    if not path.exists():
+        return "Этого файла или папки уже нет на месте."
+
+    if action == "open":
+        _remember_found(path)
+        if path.is_dir():
+            ok = _startfile(str(path.resolve()))
+            if ok:
+                return f"Открываю папку {path.name}."
+            return f"Не получилось открыть папку {path.name}."
+        if path.suffix.lower() in IMAGE_EXTENSIONS:
+            opened = open_image_file(path)
+        else:
+            opened = _startfile(str(path.resolve()))
+        return f"Открываю файл {path.name}." if opened else f"Не получилось открыть файл {path.name}."
+
+    if action == "delete":
+        _remember_found(path)
+        return delete_last_found_reply()
+
+    ok, target, message = file_ops.rename_path(path, new_name)
+    if ok:
+        items[index - 1] = target
+        _remember_found(target)
+    return message
+
+
+def _delete_by_name_reply(kind_word, name):
+    kind = _FILE_KIND_WORDS.get(kind_word, "все")
+    matches = _search_everywhere(name, kind)
+
+    if not matches:
+        return f"Не нашла {'папку' if kind == 'папка' else 'файл' if kind == 'файл' else 'объект'} {name}."
+
+    if len(matches) == 1:
+        _remember_found(matches[0])
+        return delete_last_found_reply()
+
+    _remember_found(matches[0])
+    _remember_list(matches)
+    return _list_reply(matches, kind, name)
+
+
+def _rename_by_name_reply(old, new):
+    matches = _search_everywhere(old, "все")
+
+    if not matches:
+        return f"Не нашла {old}."
+
+    if len(matches) > 1:
+        _remember_found(matches[0])
+        _remember_list(matches)
+        return _list_reply(matches, "все", old, hint=f"Скажите номер, например: «переименуй первую в {new}».")
+
+    ok, target, message = file_ops.rename_path(matches[0], new)
+    if ok:
+        _remember_found(target)
+    return message
+
+
+def _path_reply(name):
+    matches = _search_everywhere(name, "все")
+
+    if not matches:
+        return f"Не нашла {name}."
+
+    if len(matches) == 1:
+        path = matches[0]
+        _remember_found(path)
+        return Reply(f"Путь: {path}", spoken=f"Путь к {path.name}: {path}")
+
+    _remember_found(matches[0])
+    _remember_list(matches)
+    return _list_reply(matches, "все", name)
+
+
+def _file_command_reply(text):
+    """Голосовые команды с файлами и папками. text — фраза с исходным регистром. None — это не они."""
+    selection = file_ops.parse_selection(text)
+    if selection is not None:
+        reply = _selection_reply(*selection)
+        if reply is not None:
+            return reply
+
+    found = file_ops.parse_find(text)
+    if found is not None:
+        kind_word, name, explicit_all = found
+        name = re.sub(_FOLDER_PLACE_TAIL_RE.pattern, "", name, flags=re.IGNORECASE).strip()
+        if name:
+            return _find_reply(kind_word, name, explicit_all=explicit_all)
+
+    deleted = file_ops.parse_delete(text)
+    if deleted is not None:
+        kind_word, name = deleted
+        if name:
+            return _delete_by_name_reply(kind_word, name)
+
+    renamed = file_ops.parse_rename(text)
+    if renamed is not None:
+        return _rename_by_name_reply(*renamed)
+
+    name = file_ops.parse_path_request(text)
+    if name:
+        return _path_reply(name)
+
+    return None
 
 
 # =========================================================
@@ -3432,6 +3800,8 @@ def _handle_close(command):
 
 def handle_command(text):
 
+    raw_text = " ".join(str(text or "").split())  # с исходным регистром: имена файлов
+
     text = normalize_text(
         intent.fix_keyboard_layout(text)
     )
@@ -3447,6 +3817,22 @@ def handle_command(text):
     if delete_answer is not None:
 
         return delete_answer
+
+    reminder_answer = _answer_pending_reminder(text)
+
+    if reminder_answer is not None:
+
+        return reminder_answer
+
+    # =====================================================
+    # ФАЙЛЫ И ПАПКИ ПО ИМЕНИ
+    # =====================================================
+
+    files_answer = _file_command_reply(raw_text)
+
+    if files_answer is not None:
+
+        return files_answer
 
     # =====================================================
     # ПОМОЩЬ

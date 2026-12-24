@@ -36,6 +36,7 @@ from assistant.speech import (
     unrecognized_sound
 )
 from assistant.brain import no_answer_message, route_command
+from assistant.reply import spoken_text
 from assistant.voice_control import control_action
 from assistant.commands import (
     get_help_topics_text,
@@ -161,6 +162,10 @@ def shutdown_app():
             pass
 
 
+# Сигнал фоновому циклу напоминаний: проверить сейчас (запуск, показ окна, трей).
+reminder_wakeup = threading.Event()
+
+
 def _set_window_visible(visible: bool):
     """Показывает или скрывает главное окно. Скрытое окно остаётся в трее, без всплывающих панелей."""
     global window_visible
@@ -171,6 +176,7 @@ def _set_window_visible(visible: bool):
             if visible:
                 active_window.show()
                 window_visible = True
+                reminder_wakeup.set()
             else:
                 active_window.hide()
                 window_visible = False
@@ -302,6 +308,41 @@ class JarvisJsApi:
         except Exception:
             traceback.print_exc()
             return_to_idle("Не удалось выполнить команду.")
+
+    def get_day_tasks(self, offset=0):
+        """Задания на выбранный день окна «Задания» (0 — сегодня, 1 — завтра, …)."""
+        try:
+            from assistant.commands import list_day_tasks
+            return list_day_tasks(offset)
+        except Exception:
+            traceback.print_exc()
+            return {"day": "", "label": "", "offset": 0, "active_today": 0, "tasks": []}
+
+    def add_day_task(self, text, day="", time_text=""):
+        """Ручное добавление задания из окна «Задания»."""
+        try:
+            from assistant.commands import add_task_from_panel
+            result = add_task_from_panel(text, day, time_text)
+            if result.get("ok"):
+                reminder_wakeup.set()
+            return result
+        except Exception:
+            traceback.print_exc()
+            return {"ok": False, "message": "Не удалось добавить задание."}
+
+    def toggle_day_task(self, task_id):
+        """Галочка в окне: задание выполнено, Джарвис озвучивает «Задание … выполнено»."""
+        try:
+            from assistant.commands import complete_task_by_id
+            reply = complete_task_by_id(str(task_id or ""))
+        except Exception:
+            traceback.print_exc()
+            return {"ok": False, "message": "Не удалось отметить задание."}
+        if reply is None:
+            return {"ok": False, "message": "Это задание уже выполнено."}
+        message = str(reply)
+        threading.Thread(target=_speak_quietly, args=(spoken_text(reply), message), daemon=True).start()
+        return {"ok": True, "message": message}
 
     def get_timer_state(self):
         """Оставшееся время активного таймера для счётчика в углу окна."""
@@ -571,6 +612,43 @@ def _create_tray_image():
     return img
 
 
+def _speak_quietly(spoken, shown):
+    """Озвучивает и показывает реплику из окна (отметка задания)."""
+    set_ui_dialog("ПЯТНИЦА ⚡", shown)
+    try:
+        with command_lock:
+            speak(spoken, block=True)
+    except Exception:
+        traceback.print_exc()
+
+
+def _deliver_due_reminders():
+    """Озвучивает и показывает наступившие напоминания. Если Джарвис сейчас занят — позже."""
+    from assistant.commands import pop_due_reminders, reminder_message
+
+    if not command_lock.acquire(blocking=False):
+        return
+    try:
+        for task in pop_due_reminders():
+            message = reminder_message(task)
+            set_ui_dialog("ПЯТНИЦА ⚡", str(message))
+            speak(spoken_text(message), block=True)
+    finally:
+        command_lock.release()
+
+
+def _reminder_loop():
+    """Фоновая проверка напоминаний: каждые 20 секунд и сразу по сигналу (запуск, окно, трей)."""
+    time.sleep(3)
+    while True:
+        try:
+            _deliver_due_reminders()
+        except Exception:
+            traceback.print_exc()
+        reminder_wakeup.wait(timeout=20)
+        reminder_wakeup.clear()
+
+
 def _start_tray_icon(api: JarvisJsApi):
     global tray_icon
     try:
@@ -578,10 +656,12 @@ def _start_tray_icon(api: JarvisJsApi):
 
         def toggle_window(icon=None, item=None):
             _set_window_visible(not window_visible)
+            reminder_wakeup.set()
 
         def activate_assistant(icon=None, item=None):
             if not window_visible:
                 _set_window_visible(True)
+            reminder_wakeup.set()
             api.on_sphere_clicked()
 
         def quit_app(icon=None, item=None):
@@ -684,7 +764,7 @@ def _process_command(command: str, is_voice: bool = False):
         beep()
         update_ui_state("speaking", response)
         set_ui_dialog("ПЯТНИЦА ⚡", response)
-        speak(response, block=True)
+        speak(spoken_text(response), block=True)
     else:
         error_sound()
         msg = no_answer_message()
@@ -744,6 +824,9 @@ def main():
     # Запускаем голосовой цикл в фоновом потоке
     worker_thread = threading.Thread(target=voice_loop, daemon=True)
     worker_thread.start()
+
+    # Напоминания о заданиях: пропущенные выводятся при запуске, остальные — в своё время
+    threading.Thread(target=_reminder_loop, daemon=True).start()
 
     # Запуск оконного цикла GUI. Без WebView2 pywebview иначе откатывается к устаревшему
     # движку Internet Explorer, и интерфейс отображается неправильно.
