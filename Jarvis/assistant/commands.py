@@ -322,6 +322,26 @@ def replace_number_words(text):
     return " ".join(result)
 
 
+_TIMER_QUESTION_START_RE = re.compile(r"(?:сколько|через сколько)\b")
+_TIMER_QUESTION_WORDS_RE = re.compile(r"таймер|осталось|остается|остаётся|до конца|до окончания")
+_TIMER_NOT_QUESTION_RE = re.compile(r"\bбудет\b|поставь|поставить|включи|засеки|запусти|заведи")
+
+
+def _is_timer_question(text):
+    """«сколько до конца таймера», «сколько времени до конца», «сколько осталось таймеру» — вопрос об остатке.
+
+    Такие фразы отвечаем сами по состоянию таймера, а не через ИИ (он выдумывал время).
+    """
+
+    text = normalize_text(text).rstrip("?!. ")
+
+    return bool(
+        _TIMER_QUESTION_START_RE.match(text)
+        and _TIMER_QUESTION_WORDS_RE.search(text)
+        and not _TIMER_NOT_QUESTION_RE.search(text)
+    )
+
+
 def extract_timer_seconds(text):
 
     text = normalize_text(
@@ -1614,6 +1634,8 @@ def extract_math_expression(text):
         " / "
     )
 
+    expression = re.sub(r"\b(?:раз|по)?делить на\b", " / ", expression)
+
     expression = expression.replace(
         " деленное на ",
         " / "
@@ -1625,24 +1647,97 @@ def extract_math_expression(text):
         expression
     )
 
+    expression = _expand_power_and_root_words(expression)
+
     # Посторонние слова значат, что это вопрос, а не пример:
     # «сколько будет стоить айфон 15-16» не должно превращаться в «-1».
     if re.search(r"[a-zа-я]{2,}", re.sub(r"\b(?:сколько|будет|мне|это|рублей|рубля|и)\b", "", expression)):
         return None
 
     expression = re.sub(
-        r"[^0-9+\-*/().%\s]",
+        r"[^0-9+\-*/().%^\s]",
         "",
         expression
     )
 
     expression = expression.strip()
 
-    if not expression or not re.search(r"[+\-*/%]", expression):
+    if not expression or not re.search(r"[+\-*/%^]", expression):
 
         return None
 
     return expression
+
+
+def _expand_power_and_root_words(text):
+    """«корень из 144», «2 в степени 10», «9 в квадрате», «3 x 4» -> операторы калькулятора."""
+
+    text = re.sub(r"(?<=\d)\s*[xXхХ]\s*(?=\d)", " * ", text)
+    text = re.sub(
+        r"(квадратный\s+|кубический\s+)?корень\s+из\s+(\d+(?:[.,]\d+)?)",
+        lambda m: (
+            f"({m.group(2)}) ** (1/3)" if (m.group(1) or "").startswith("куб")
+            else f"({m.group(2)}) ** 0.5"
+        ),
+        text,
+    )
+    text = re.sub(r"(\d+(?:[.,]\d+)?)\s*в\s+квадрате", r"(\1) ** 2", text)
+    text = re.sub(r"(\d+(?:[.,]\d+)?)\s*в\s+кубе", r"(\1) ** 3", text)
+    text = re.sub(r"(\d+(?:[.,]\d+)?)\s*в\s+степени\s+(-?\d+(?:[.,]\d+)?)", r"(\1) ** (\2)", text)
+    return text
+
+
+_BARE_MATH_RE = re.compile(r"[0-9+\-*/^().×÷x\s]+")
+
+
+def extract_bare_math(text):
+    """Голое выражение без слова-триггера: «15*15-200», «(2+3)*4», «2^10». Иначе None.
+
+    Одиночный минус между числами («15-16», телефоны, даты) выражением не считаем.
+    """
+
+    phrase = normalize_text(intent.fix_keyboard_layout(text)).rstrip("?!. ")
+
+    if not phrase or not re.search(r"\d", phrase):
+
+        return None
+
+    if not _BARE_MATH_RE.fullmatch(phrase):
+
+        return None
+
+    # Даты и телефоны: «12.05.2026», «8-900-123-45-67» — не пример.
+    if re.search(r"\d+[./]\d+[./]\d+", phrase):
+
+        return None
+
+    if re.search(r"\d+-\d+-\d+", phrase) and not re.search(r"[*/^×÷()+]", phrase):
+
+        return None
+
+    operators = re.findall(r"[+\-*/^×÷]", phrase)
+
+    if not operators:
+
+        return None
+
+    if not (
+        any(op in "*/^×÷" for op in operators)
+        or "+" in operators
+        or "(" in phrase
+        or len(operators) >= 2
+    ):
+
+        return None
+
+    return phrase
+
+
+def _is_division_by_zero(expression):
+
+    return bool(
+        re.search(r"/\s*\(?\s*0(?:[.,]0*)?\s*\)?(?![\d.,])", expression)
+    )
 
 
 # =========================================================
@@ -2062,9 +2157,12 @@ def open_last_found_reply(parent=False):
 
     target = path.parent if parent else path
 
-    if _startfile(
-        str(target.resolve())
-    ):
+    if not parent and target.suffix.lower() in IMAGE_EXTENSIONS:
+        opened = open_image_file(target)
+    else:
+        opened = _startfile(str(target.resolve()))
+
+    if opened:
 
         if parent:
 
@@ -2492,11 +2590,56 @@ def format_file_search_results(
 # СКРИНШОТ
 # =========================================================
 
-SCREENSHOT_DIR = (
-    Path.home()
-    / "Pictures"
-    / "Friday"
-)
+# Общая папка скриншотов Windows (Win+PrtScr): Изображения\Screenshots, в русской Windows — «Снимки экрана».
+_SCREENSHOTS_FOLDER_ID = "B7BEDE81-DF94-4682-A7D8-57A52620B86C"
+
+
+def _resolve_screenshot_dir():
+    shell_path = _shell_known_folder(_SCREENSHOTS_FOLDER_ID)
+    if shell_path:
+        return Path(shell_path)
+    pictures = Path.home() / "Pictures"
+    candidates = [pictures / "Screenshots", pictures / "Снимки экрана"]
+    for candidate in candidates:
+        if candidate.is_dir():
+            return candidate
+    return candidates[0]
+
+
+SCREENSHOT_DIR = _resolve_screenshot_dir()
+
+_PHOTOS_APP_ID = "Microsoft.Windows.Photos_8wekyb3d8bbwe!App"
+IMAGE_EXTENSIONS = (".png", ".jpg", ".jpeg", ".bmp", ".gif", ".webp")
+
+
+def _photos_app_installed():
+    """Есть ли приложение «Фотографии» (регистрирует протокол ms-photos)."""
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_CLASSES_ROOT, "ms-photos"):
+            return True
+    except Exception:
+        return False
+
+
+def open_image_file(path):
+    """Открывает картинку в программе просмотра изображений, а не в браузере (как обычный файл).
+
+    Порядок: «Фотографии» Windows, затем классическая средство просмотра, затем ассоциация по умолчанию.
+    """
+    target = str(Path(path).resolve())
+    if _photos_app_installed():
+        try:
+            subprocess.Popen(["explorer.exe", f"shell:AppsFolder\\{_PHOTOS_APP_ID}", target])
+            return True
+        except OSError as error:
+            print(f"Не удалось открыть Фотографии: {error}")
+    try:
+        subprocess.Popen(["rundll32.exe", "shimgvw.dll,ImageView_Fullscreen", target])
+        return True
+    except OSError as error:
+        print(f"Не удалось открыть средство просмотра: {error}")
+    return _startfile(target)
 
 
 def make_screenshot():
@@ -2639,8 +2782,8 @@ def open_last_screenshot():
 
         return "none", None
 
-    if _startfile(
-        str(path.resolve())
+    if open_image_file(
+        path
     ):
 
         return "opened", path
@@ -3356,6 +3499,7 @@ def handle_command(text):
             "сколько осталось таймеру",
             "сколько осталось на таймере"
         ]
+        or _is_timer_question(text)
     ):
 
         remaining = get_timer_remaining()
@@ -3544,9 +3688,16 @@ def handle_command(text):
         extract_math_expression(
             text
         )
+        or extract_bare_math(
+            text
+        )
     )
 
     if math_expression:
+
+        if _is_division_by_zero(math_expression):
+
+            return "На ноль делить нельзя."
 
         result = safe_calculate(
             math_expression
@@ -3668,8 +3819,8 @@ def handle_command(text):
 
             path = make_screenshot()
 
-            if not _startfile(
-                str(path.resolve())
+            if not open_image_file(
+                path
             ):
 
                 return (
@@ -3705,9 +3856,7 @@ def handle_command(text):
 
             return (
                 "Скриншот сохранён "
-                "в папке "
-                f"{SCREENSHOT_DIR.parent.name}\\{SCREENSHOT_DIR.name}. "
-                f"Имя файла: {path.name}. "
+                f"в папке {SCREENSHOT_DIR.name}. "
                 "Скажите «открой скриншот», "
                 "чтобы посмотреть его."
             )

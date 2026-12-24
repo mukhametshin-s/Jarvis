@@ -8,10 +8,21 @@ from config import load_settings
 from assistant.memory import memory_manager
 from assistant.tools import OPENAI_TOOLS_SCHEMA, TOOL_DISPATCHER
 
-_MARKDOWN_RE = re.compile(r"[*#`_~]+|\[([^\]]+)\]\([^)]+\)")
+# Подчёркивание внутри слова («Screenshot_2026») — часть имени файла, его не трогаем.
+_MARKDOWN_RE = re.compile(r"[*#`~]+|(?<!\w)_+|_+(?!\w)|\[([^\]]+)\]\([^)]+\)")
+
+
+# Windows-путь (C:\Папка\Файл.png): голос должен читать только имя файла, а не весь путь.
+_WIN_PATH_RE = re.compile(r"(?:[A-Za-zА-Яа-я]:)?\\[^\s\\]+(?:\\[^\s\\]+)*")
+
+
+def _shorten_path(match) -> str:
+    parts = [part for part in match.group(0).split("\\") if part]
+    return parts[-1] if parts else match.group(0)
 
 
 def _clean_tts_text(text: str) -> str:
+    text = _WIN_PATH_RE.sub(_shorten_path, text)
     return _MARKDOWN_RE.sub(lambda m: m.group(1) or "", text).strip()
 
 # Таймауты (секунды) и число повторов HTTP-клиентов OpenAI-совместимых провайдеров.

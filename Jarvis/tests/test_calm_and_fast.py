@@ -209,7 +209,9 @@ class ClearDialogHistory(unittest.TestCase):
         self.assertIn('ОЧИСТИТЬ', HTML)
 
 
-class QuickPanel(unittest.TestCase):
+class HideToTray(unittest.TestCase):
+    """1.2.8: скрытие приложения — только в трей, без быстрой панели."""
+
     def setUp(self):
         stack = windows_stubs()
         stack.__enter__()
@@ -217,30 +219,22 @@ class QuickPanel(unittest.TestCase):
         import app
         self.app = app
 
-    def test_hiding_main_window_shows_quick_panel(self):
-        main_win, panel = MagicMock(), MagicMock()
-        self.app.active_window, self.app.quick_window = main_win, panel
+    def test_hiding_main_window_only_hides_it(self):
+        main_win = MagicMock()
+        self.app.active_window = main_win
         self.app.window_visible = True
         self.app._set_window_visible(False)
         main_win.hide.assert_called_once_with()
-        panel.show.assert_called_once_with()
         self.assertFalse(self.app.window_visible)
         self.app._set_window_visible(True)
         main_win.show.assert_called_once_with()
-        panel.hide.assert_called_once_with()
         self.assertTrue(self.app.window_visible)
 
-    def test_quick_panel_has_buttons_and_listen_action(self):
-        html = self.app.QUICK_PANEL_HTML
-        self.assertIn('show_main()', html)
-        self.assertIn('quick_listen()', html)
-        self.assertIn('close()', html)
-        api = self.app.JarvisJsApi()
-        with patch.object(self.app, '_set_window_visible') as visible, \
-                patch.object(api, 'on_sphere_clicked') as clicked:
-            api.quick_listen()
-        visible.assert_called_once_with(True)
-        clicked.assert_called_once_with()
+    def test_no_quick_panel_left(self):
+        self.assertFalse(hasattr(self.app, 'QUICK_PANEL_HTML'))
+        self.assertFalse(hasattr(self.app, '_create_quick_panel'))
+        self.assertFalse(hasattr(self.app, 'quick_window'))
+        self.assertFalse(hasattr(self.app.JarvisJsApi, 'quick_listen'))
 
 
 class ListenerTimeouts(unittest.TestCase):
@@ -549,7 +543,8 @@ class CalmSphere(unittest.TestCase):
             self.assertGreater(float(amplitude), 0, name)              # сфера остаётся живой
             self.assertLessEqual(float(amplitude), 4, name)            # раньше до 22 px
             self.assertGreaterEqual(float(period), 3, name)            # раньше полсекунды
-            self.assertLessEqual(float(spin), 0.65, name)
+            # 1.2.8: по просьбе ускорены слушание, мысль и речь; потолок скорости поднят, покой (период) сохранён
+            self.assertLessEqual(float(spin), 1.2, name)
         by_name = {name: (float(spin), float(amplitude), float(period))
                    for name, spin, amplitude, period in modes}
         self.assertGreater(by_name['listening'][0], by_name['idle'][0])

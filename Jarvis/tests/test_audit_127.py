@@ -88,7 +88,7 @@ class SpeechChannels(unittest.TestCase):
         import array
         calls = []
 
-        def fake_segment(text, token_id, settings):
+        def fake_segment(text, token_id, settings, english=False):
             calls.append(text.strip())
             if token_id == 'EN_TOKEN':
                 return array.array('h', [2, 4] * 10).tobytes(), 22050, 2

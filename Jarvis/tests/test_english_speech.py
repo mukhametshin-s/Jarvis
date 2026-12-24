@@ -45,7 +45,7 @@ class EnglishSpeech(unittest.TestCase):
         speech = self.speech
         calls = []
 
-        def fake_segment(text, token_id, settings):
+        def fake_segment(text, token_id, settings, english=False):
             calls.append((text.strip(), token_id))
             return b'\x00\x00' * 10, 22050, 1
 

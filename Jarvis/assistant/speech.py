@@ -242,8 +242,12 @@ class VoiceManager:
                 best_id, best_score = voice.id, score
         return best_id
 
-    def _synthesize_segment_pcm(self, text: str, token_id: str, settings: dict):
-        """Синтезирует один фрагмент выбранным голосом SAPI, возвращает (pcm, rate, channels)."""
+    def _synthesize_segment_pcm(self, text: str, token_id: str, settings: dict, english: bool = False):
+        """Синтезирует один фрагмент выбранным голосом SAPI, возвращает (pcm, rate, channels).
+
+        english=True: фрагмент помечается языком en-US (0x409), а понижение тона, рассчитанное на
+        русский голос Pavel, не применяется — иначе английский звучит глухо и «неразборчиво».
+        """
         voice = win32com.client.Dispatch("SAPI.SpVoice")
         token = win32com.client.Dispatch("SAPI.SpObjectToken")
         token.SetId(token_id)
@@ -262,8 +266,11 @@ class VoiceManager:
         voice.AudioOutputStream = mem
 
         safe_text = xml_escape(text)
-        # Понижаем тембр для спокойного баритона в стиле Д.Ж.А.Р.В.И.С.
-        ssml = f"<pitch absmiddle='-4'>{safe_text}</pitch>"
+        if english:
+            ssml = f"<lang langid='409'>{safe_text}</lang>"
+        else:
+            # Понижаем тембр для спокойного баритона в стиле Д.Ж.А.Р.В.И.С.
+            ssml = f"<pitch absmiddle='-4'>{safe_text}</pitch>"
         voice.Speak(ssml, 8)  # 8 = SVSFIsXML
 
         pcm_bytes = bytes(mem.GetData())
@@ -282,7 +289,7 @@ class VoiceManager:
             result = None
             if lang == "en" and english_id:
                 try:
-                    result = self._synthesize_segment_pcm(part, english_id, settings)
+                    result = self._synthesize_segment_pcm(part, english_id, settings, english=True)
                 except Exception as e:
                     print(f"⚠️ Английский голос недоступен ({e}), читаю фрагмент голосом Pavel.")
             if result is None:

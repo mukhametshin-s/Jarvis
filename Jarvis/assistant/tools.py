@@ -331,8 +331,9 @@ def tool_take_screenshot() -> str:
     try:
         res = internal_make_screenshot()
         if res:
+            # Полный путь не отдаём: модель прочитала бы его вслух целиком.
             return (
-                f"Скриншот экрана сохранён: {res}. "
+                f"Скриншот экрана сохранён в папке {res.parent.name}. "
                 "Чтобы открыть его, используй tool_open_screenshot."
             )
         return "Не удалось сохранить скриншот экрана."

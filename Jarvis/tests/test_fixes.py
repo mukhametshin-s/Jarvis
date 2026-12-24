@@ -201,7 +201,8 @@ class Calculator(unittest.TestCase):
 
     def test_unparsable_goes_to_ai(self):
         self.assertIsNone(commands.handle_command('посчитай ( 5 плюс 3'))
-        self.assertIsNone(commands.handle_command('сколько будет 1 разделить на 0'))
+        # 1.2.8: деление на ноль — честный локальный ответ, без выдумок ИИ
+        self.assertEqual(commands.handle_command('сколько будет 1 разделить на 0'), 'На ноль делить нельзя.')
         with patch('assistant.brain.ai_brain.process', return_value='Ответ ИИ') as ask, \
                 patch('assistant.brain.load_settings', return_value={'ai_enabled': True}):
             self.assertEqual(brain.route_command('посчитай ( 5 плюс 3'), 'Ответ ИИ')
@@ -259,10 +260,12 @@ class SmallFixes(unittest.TestCase):
             self.assertEqual([p.name for p in commands.search_files('notes')], ['notes.txt'])
 
     def test_screenshot_folder_name_is_consistent(self):
-        self.assertEqual(commands.SCREENSHOT_DIR.parts[-2:], ('Pictures', 'Friday'))
-        with patch('assistant.commands.make_screenshot', return_value=Path('x.png')):
+        # 1.2.8: общая папка скриншотов Windows (Screenshots / «Снимки экрана»), не своя «Friday»
+        self.assertNotIn('Friday', str(commands.SCREENSHOT_DIR))
+        with patch.object(commands, 'SCREENSHOT_DIR', Path('C:/Users/u/Pictures/Screenshots')), \
+                patch('assistant.commands.make_screenshot', return_value=Path('x.png')):
             answer = commands.handle_command('сделай скриншот')
-        self.assertIn('Pictures\\Friday', answer)
+        self.assertIn('Screenshots', answer)
         self.assertNotIn('Пятница', answer)
 
     def test_my_is_a_whole_word(self):
