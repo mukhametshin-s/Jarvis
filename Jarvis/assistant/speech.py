@@ -95,6 +95,20 @@ def _resample_mono16(pcm_bytes: bytes, src_rate: int, dst_rate: int) -> bytes:
     return out.tobytes()
 
 
+def _downmix_to_mono(pcm_bytes: bytes, channels: int) -> bytes:
+    """Сводит многоканальный 16-бит PCM к моно (среднее каналов), чтобы фрагмент
+    с другим числом каналов не терялся при склейке голосов."""
+    if channels <= 1 or len(pcm_bytes) % 2 != 0:
+        return pcm_bytes
+    samples = array.array("h")
+    samples.frombytes(pcm_bytes)
+    usable = len(samples) - len(samples) % channels
+    out = array.array("h", [0]) * (usable // channels)
+    for i in range(usable // channels):
+        out[i] = sum(samples[i * channels:(i + 1) * channels]) // channels
+    return out.tobytes()
+
+
 def _find_english_voice_token_id():
     """Ищет установленный английский голос SAPI/OneCore (предпочтительно мужской en-US)."""
     with _english_token_lock:
@@ -279,13 +293,15 @@ class VoiceManager:
         if not chunks:
             return b"", 22050, 1
 
-        sample_rate, channels = chunks[0][1], chunks[0][2]
+        # Все голоса сводим к моно и приводим к частоте первого фрагмента:
+        # иначе фрагмент с другим числом каналов молча терялся бы.
+        sample_rate = chunks[0][1]
         parts = []
         for pcm, rate, ch in chunks:
-            if ch != channels:
-                continue  # несовместимый формат: пропускаем, чтобы не исказить звук
-            parts.append(_resample_mono16(pcm, rate, sample_rate) if channels == 1 else pcm)
+            mono = _downmix_to_mono(pcm, ch)
+            parts.append(_resample_mono16(mono, rate, sample_rate))
         pcm_bytes = b"".join(parts)
+        channels = 1
 
         if with_effect and pcm_bytes:
             pcm_bytes = _apply_jarvis_effect(pcm_bytes, sample_rate, channels=channels)
@@ -343,6 +359,8 @@ class VoiceManager:
 
         settings = load_settings()
         if not settings.get("voice_responses", True):
+            # Озвучка выключена: уже идущая речь тоже должна замолчать.
+            self.stop()
             return
 
         self.stop()

@@ -74,6 +74,7 @@ WAKE_POLL_TIMEOUT = 0.5  # шаг опроса микрофона в спяще�
 
 dialog_active = False  # идёт голосовой диалог: микрофон ждёт команду или ответ на вопрос
 stop_dialog = threading.Event()
+quick_window = None  # небольшая всегда видимая панель, когда главное окно скрыто
 
 
 def get_active_timeout():
@@ -159,11 +160,20 @@ def shutdown_app():
             active_window.destroy()
         except Exception:
             pass
+    if quick_window:
+        try:
+            quick_window.destroy()
+        except Exception:
+            pass
 
 
 def _set_window_visible(visible: bool):
-    """Показывает/скрывает главное окно (без каких-либо дополнительных панелей)."""
-    global window_visible
+    """Показывает/скрывает главное окно; при скрытии остаётся видимая быстрая панель.
+
+    Панель — обычное окно поверх остальных, а не значок в трее: она не уходит
+    в скрытые значки (overflow) рядом с часами и доступна в один клик.
+    """
+    global window_visible, quick_window
     with window_lock:
         if not active_window:
             return
@@ -171,11 +181,59 @@ def _set_window_visible(visible: bool):
             if visible:
                 active_window.show()
                 window_visible = True
+                if quick_window:
+                    try:
+                        quick_window.hide()
+                    except Exception:
+                        pass
             else:
                 active_window.hide()
                 window_visible = False
+                if quick_window:
+                    try:
+                        quick_window.show()
+                    except Exception:
+                        pass
         except Exception:
             pass
+
+
+QUICK_PANEL_HTML = """<!doctype html><html><head><meta charset="utf-8"><style>
+body{margin:0;background:#02060d;color:#e8fbff;font-family:Segoe UI,Arial,sans-serif;padding:14px}
+h1{font-size:13px;letter-spacing:2px;color:#00f0ff;margin:0 0 12px}
+button{display:block;width:100%;margin:0 0 8px;padding:10px;border-radius:6px;border:1px solid rgba(0,240,255,.45);
+background:rgba(0,240,255,.1);color:#00f0ff;font-size:12px;font-weight:600;letter-spacing:1px;cursor:pointer}
+button:hover{background:rgba(0,240,255,.3);color:#fff}
+button.danger{border-color:rgba(255,60,90,.55);color:#ff3c5a}
+p{font-size:11px;color:#7fb8c9;margin:4px 0 0}
+</style></head><body>
+<h1>FRIDAY // БЫСТРАЯ ПАНЕЛЬ</h1>
+<button onclick="pywebview.api.show_main()">ПОКАЗАТЬ JARVIS</button>
+<button onclick="pywebview.api.quick_listen()">СЛУШАТЬ</button>
+<button class="danger" onclick="pywebview.api.close()">ВЫХОД</button>
+<p>Или скажите «Пятница» — ассистент проснётся сам.</p>
+</body></html>"""
+
+
+def _create_quick_panel(api):
+    """Создаёт скрытую до первого сворачивания быструю панель поверх остальных окон."""
+    global quick_window
+    try:
+        quick_window = webview.create_window(
+            title="Jarvis — быстрая панель",
+            html=QUICK_PANEL_HTML,
+            js_api=api,
+            width=240,
+            height=190,
+            resizable=False,
+            frameless=True,
+            on_top=True,
+            hidden=True,
+            background_color="#02060d",
+        )
+    except Exception:
+        traceback.print_exc()
+        quick_window = None
 
 
 def message_box(text: str, title: str = "Jarvis"):
@@ -238,6 +296,11 @@ class JarvisJsApi:
 
     def show_main(self):
         _set_window_visible(True)
+
+    def quick_listen(self):
+        """Из быстрой панели: вернуть окно и начать слушать (дополнительный способ)."""
+        _set_window_visible(True)
+        self.on_sphere_clicked()
 
     def close(self):
         shutdown_app()
@@ -584,12 +647,16 @@ def _start_tray_icon(api: JarvisJsApi):
                 _set_window_visible(True)
             api.on_sphere_clicked()
 
+        def show_quick_panel(icon=None, item=None):
+            _set_window_visible(False)
+
         def quit_app(icon=None, item=None):
             api.close()
 
         menu = pystray.Menu(
             pystray.MenuItem("Показать / скрыть", toggle_window, default=True),
             pystray.MenuItem("Слушать / не слушать", activate_assistant),
+            pystray.MenuItem("Быстрая панель", show_quick_panel),
             pystray.MenuItem("Выход", quit_app),
         )
         tray_icon = pystray.Icon("FridayAssistant", _create_tray_image(), "F.R.I.D.A.Y.", menu)
@@ -738,8 +805,9 @@ def main():
     from assistant.app_launcher import warm_up_async as warm_up_programs
     warm_up_programs()
 
-    # Запускаем иконку в системном трее
+    # Запускаем иконку в системном трее и быструю панель (видима при скрытом окне)
     _start_tray_icon(api)
+    _create_quick_panel(api)
 
     # Запускаем голосовой цикл в фоновом потоке
     worker_thread = threading.Thread(target=voice_loop, daemon=True)

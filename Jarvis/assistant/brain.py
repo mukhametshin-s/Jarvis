@@ -15,6 +15,7 @@ _DATE_RE = re.compile(
 
 
 def route_command(text):
+    text = str(text or "")
     local = handle_command(text.strip().rstrip('.!?'))
     if local is not None:
         return local
@@ -32,6 +33,7 @@ def no_answer_message():
 
 
 def get_response(text, save_history: bool = True):
+    text = str(text or "")
     text_clean = text.lower().strip().rstrip(".!?")
     settings = load_settings()
     if text_clean in ("выключи компьютер", "выключи пк", "перезагрузи компьютер", "перезагрузи пк"):

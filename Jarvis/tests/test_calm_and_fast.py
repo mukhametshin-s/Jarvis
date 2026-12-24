@@ -209,7 +209,7 @@ class ClearDialogHistory(unittest.TestCase):
         self.assertIn('ОЧИСТИТЬ', HTML)
 
 
-class HideWindow(unittest.TestCase):
+class QuickPanel(unittest.TestCase):
     def setUp(self):
         stack = windows_stubs()
         stack.__enter__()
@@ -217,17 +217,30 @@ class HideWindow(unittest.TestCase):
         import app
         self.app = app
 
-    def test_hiding_main_window_has_no_quick_panel(self):
-        main_win = MagicMock()
-        self.app.active_window = main_win
+    def test_hiding_main_window_shows_quick_panel(self):
+        main_win, panel = MagicMock(), MagicMock()
+        self.app.active_window, self.app.quick_window = main_win, panel
         self.app.window_visible = True
-        self.assertFalse(hasattr(self.app, 'quick_window'))
         self.app._set_window_visible(False)
         main_win.hide.assert_called_once_with()
+        panel.show.assert_called_once_with()
         self.assertFalse(self.app.window_visible)
         self.app._set_window_visible(True)
         main_win.show.assert_called_once_with()
+        panel.hide.assert_called_once_with()
         self.assertTrue(self.app.window_visible)
+
+    def test_quick_panel_has_buttons_and_listen_action(self):
+        html = self.app.QUICK_PANEL_HTML
+        self.assertIn('show_main()', html)
+        self.assertIn('quick_listen()', html)
+        self.assertIn('close()', html)
+        api = self.app.JarvisJsApi()
+        with patch.object(self.app, '_set_window_visible') as visible, \
+                patch.object(api, 'on_sphere_clicked') as clicked:
+            api.quick_listen()
+        visible.assert_called_once_with(True)
+        clicked.assert_called_once_with()
 
 
 class ListenerTimeouts(unittest.TestCase):

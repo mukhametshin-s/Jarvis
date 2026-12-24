@@ -847,7 +847,7 @@ def _spawn_and_verify(cmd, cwd=None):
 def normalize_text(text):
 
     return (
-        text
+        str(text or "")
         .lower()
         .strip()
         .replace("ё", "е")

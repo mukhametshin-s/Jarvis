@@ -231,7 +231,12 @@ def load_settings():
         return result
     result.update(settings)
     for key, default in DEFAULT_SETTINGS.items():
-        if default is not None and not _same_kind(result[key], default):
+        if default is None:
+            # Единственный такой ключ — microphone_index: None (системный) или int.
+            value = result[key]
+            if value is not None and (isinstance(value, bool) or not isinstance(value, int)):
+                result[key] = default
+        elif not _same_kind(result[key], default):
             result[key] = default
 
     return result
@@ -420,6 +425,7 @@ def plural(n, one, few, many):
 
 def wake_command(text):
     """None — обращения нет, пустая строка — произнесено только имя."""
+    text = str(text or "")
     word = wake_word()
     match = re.match(rf"^\s*{re.escape(word)}(?!\w)[\s,.:;!?—-]*", text, re.I)
     return text[match.end():].strip() if match else None
