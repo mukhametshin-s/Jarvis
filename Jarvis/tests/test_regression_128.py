@@ -611,5 +611,18 @@ class SpeakFileNameOnly(unittest.TestCase):
         self.assertNotIn('Имя файла', answer)
 
 
+class VersionConsistency(unittest.TestCase):
+    """Версия 1.2.8 одинакова в приложении, установщике, package.json и инструкции по релизу."""
+
+    def test_versions_match(self):
+        import json
+        import app_version
+        self.assertEqual(app_version.__version__, '1.2.8')
+        self.assertIn('#define AppVersion "1.2.8"', (ROOT / 'Windows.iss').read_text(encoding='utf-8'))
+        package = json.loads((ROOT.parent / 'package.json').read_text(encoding='utf-8'))
+        self.assertEqual(package['version'], '1.2.8')
+        self.assertIn('git tag v1.2.8', (ROOT.parent / 'WINDOWS.md').read_text(encoding='utf-8'))
+
+
 if __name__ == '__main__':
     unittest.main()
