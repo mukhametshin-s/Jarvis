@@ -219,13 +219,25 @@ class AppResilience(AppTestCase):
         phrases = iter(['пятница включи свет', 'пятница включи свет'])
         calls = []
 
+        def next_phrase(timeout=None):
+            try:
+                return next(phrases)
+            except StopIteration:
+                # Даже при неожиданном состоянии глобального потока тест не
+                # должен превращаться в бесконечный цикл с traceback.
+                app.is_running = False
+                return ''
+
         def process(command, is_voice=False):
             calls.append(command)
             if len(calls) == 1:
                 raise RuntimeError('boom')
             app.is_running = False
 
-        with patch.object(app, 'listen', side_effect=lambda timeout=None: next(phrases)), \
+        app.stop_dialog.clear()
+        self.addCleanup(app.stop_dialog.clear)
+        with patch.object(app, 'command_lock', threading.Lock()), \
+                patch.object(app, 'listen', side_effect=next_phrase), \
                 patch.object(app, 'wake_listening', return_value=True), \
                 patch.object(app.time, 'sleep'), patch.object(app, 'activation_sound'), \
                 patch.object(app, 'update_ui_state') as ui, patch.object(app, 'speak'), \
