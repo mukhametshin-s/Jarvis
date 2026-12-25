@@ -632,12 +632,12 @@ class SpeakFileNameOnly(unittest.TestCase):
 
 
 class VersionConsistency(unittest.TestCase):
-    """Версия 1.2.10 одинакова во всех artifact и инструкциях по релизу."""
+    """Версия 1.2.11 одинакова во всех artifact и инструкциях по релизу."""
 
     def test_versions_match(self):
         import json
         import app_version
-        version = '1.2.10'
+        version = '1.2.11'
         self.assertEqual(app_version.__version__, version)
         self.assertIn(f'#define AppVersion "{version}"', (ROOT / 'Windows.iss').read_text(encoding='utf-8'))
         package = json.loads((ROOT.parent / 'package.json').read_text(encoding='utf-8'))

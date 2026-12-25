@@ -8,8 +8,8 @@
 2. Создайте и отправьте тег:
 
    ```bash
-   git tag v1.2.10
-   git push origin v1.2.10
+   git tag v1.2.11
+   git push origin v1.2.11
    ```
 
 3. Workflow **Windows installer** на GitHub Actions соберёт установщик, проверит его на чистой Windows и опубликует релиз с файлами `Jarvis-Setup-x64.exe` и `Jarvis-Setup-x64.exe.sha256`. Ссылка `https://github.com/mukhametshin-s/Jarvis/releases/latest/download/Jarvis-Setup-x64.exe` всегда ведёт на последнюю версию.
