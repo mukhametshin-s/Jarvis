@@ -409,6 +409,26 @@ class Conversation(unittest.TestCase):
         self.assertTrue(planner.is_followup('а почему?'))
         self.assertFalse(planner.needs_planning('расскажи подробнее'))
 
+    def test_gemini_followup_keeps_prior_topic_without_tools(self):
+        from assistant import gemini_ai
+        from assistant.memory import memory_manager
+        memory_manager.add_message('user', 'почему небо голубое')
+        memory_manager.add_message('assistant', 'Из-за рассеяния света.')
+        gb = gemini_ai.GeminiBrain.__new__(gemini_ai.GeminiBrain)
+        gb.client = MagicMock()
+        gb.chat = MagicMock()
+        gb.model_name = 'test'
+        chat = gb.client.chats.create.return_value
+        chat.send_message.return_value = MagicMock(text='Потому что короткие волны рассеиваются сильнее.',
+                                                   automatic_function_calling_history=[])
+        self.assertIn('волны', gb.process('а почему?', save_history=False))
+        request = gb.client.chats.create.call_args.kwargs
+        self.assertIsNone(request['config'].tools)
+        self.assertIn('предыдущему ответу', request['config'].system_instruction)
+        self.assertEqual([turn.role for turn in request['history']], ['user', 'model'])
+        self.assertIn('рассеяния', request['history'][1].parts[0].text)
+        self.assertTrue(gb._build_config().tools)
+
 
 if __name__ == '__main__':
     unittest.main()

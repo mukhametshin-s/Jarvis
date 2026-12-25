@@ -9,6 +9,7 @@ from assistant.ai_brain import (
     FAKE_ACTION_FALLBACK,
     KNOWLEDGE_PROMPT,
     KNOWLEDGE_TEMPERATURE,
+    KNOWLEDGE_HISTORY_MESSAGES,
     TEMPERATURE,
     is_knowledge_question,
     looks_like_fake_action_claim,
@@ -96,13 +97,15 @@ class GeminiBrain:
         key = load_settings().get("gemini_api_key", "").strip()
         return key or os.environ.get("GEMINI_API_KEY", "").strip()
 
-    def _build_config(self, knowledge: bool = False):
+    def _build_config(self, knowledge: bool = False, followup: bool = False):
         if knowledge:
-            # Вопросы на знания идут без инструментов и без постоянной истории чата:
-            # как и у Ollama/OpenRouter, иначе модель отвлекается на инструменты и «фантазирует» в фактах.
+            # Отдельный чат без инструментов: для продолжения передаём только короткую историю из памяти.
+            prompt = KNOWLEDGE_PROMPT
+            if followup:
+                prompt += '\nЭто короткая реплика к предыдущему ответу. Продолжи конкретную тему из истории, не пересказывай всё сначала. Если тема неясна — уточни, о чём речь.'
             return types.GenerateContentConfig(
                 tools=None,
-                system_instruction=KNOWLEDGE_PROMPT,
+                system_instruction=prompt,
                 temperature=KNOWLEDGE_TEMPERATURE,
             )
         full_prompt = SYSTEM_INSTRUCTION + memory_manager.get_system_prompt_context()
@@ -181,12 +184,25 @@ class GeminiBrain:
                 self._initialize()
                 if not self.is_available():
                     return None
-            if is_knowledge_question(user_text):
-                # Отдельный чат на один вопрос: постоянный чат с инструментами и историей
-                # не должен влиять на точность базового факта («почему небо голубое?»).
+            from assistant.planner import is_followup
+            followup = is_followup(user_text)
+            if is_knowledge_question(user_text) or followup:
+                # Постоянный чат с инструментами не должен влиять на точность фактов.
+                # Для коротких уточнений переносим только последние реплики из общей памяти.
+                kwargs = {}
+                if followup:
+                    history = memory_manager.get_short_term_history()[-KNOWLEDGE_HISTORY_MESSAGES:]
+                    if history and history[0].get('role') != 'user':
+                        history = history[1:]
+                    if history and history[-1].get('role') != 'assistant':
+                        history = history[:-1]
+                    if history:
+                        kwargs['history'] = [types.Content(role='model' if turn['role'] == 'assistant' else 'user',
+                                                            parts=[types.Part(text=turn['content'])]) for turn in history]
                 chat = self.client.chats.create(
                     model=self.model_name,
-                    config=self._build_config(knowledge=True),
+                    config=self._build_config(knowledge=True, followup=followup),
+                    **kwargs,
                 )
             else:
                 chat = self.chat
