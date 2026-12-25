@@ -206,7 +206,7 @@ def normalize_active_timeout(value):
     if value is None or value <= 0:
         return DEFAULT_ACTIVE_TIMEOUT
     value = max(MIN_ACTIVE_TIMEOUT, min(MAX_ACTIVE_TIMEOUT, value))
-    return int(value) if value.is_integer() else value
+    return int(value) if float(value).is_integer() else value
 
 
 def normalize_wake_reply_timeout(value):
@@ -219,7 +219,7 @@ def normalize_wake_reply_timeout(value):
     if value is None or value <= 0:
         return DEFAULT_WAKE_REPLY_TIMEOUT
     value = max(MIN_WAKE_REPLY_TIMEOUT, min(MAX_WAKE_REPLY_TIMEOUT, value))
-    return int(value) if value.is_integer() else value
+    return int(value) if float(value).is_integer() else value
 
 
 def normalize_speech_pause_threshold(value):
@@ -228,7 +228,7 @@ def normalize_speech_pause_threshold(value):
     if value is None or value <= 0:
         return DEFAULT_SPEECH_PAUSE_THRESHOLD
     value = max(MIN_SPEECH_PAUSE_THRESHOLD, min(MAX_SPEECH_PAUSE_THRESHOLD, value))
-    return int(value) if value.is_integer() else value
+    return int(value) if float(value).is_integer() else value
 
 
 def _normalize_loaded_durations(settings):

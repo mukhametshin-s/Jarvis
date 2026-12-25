@@ -69,6 +69,17 @@ class SpeechAndTimeoutSettings(unittest.TestCase):
                 self.assertEqual(clean, {})
                 self.assertTrue(errors)
 
+    def test_timeout_boundaries_are_normalized_on_python311(self):
+        cases = (
+            (config.normalize_active_timeout, config.MIN_ACTIVE_TIMEOUT, config.MAX_ACTIVE_TIMEOUT),
+            (config.normalize_wake_reply_timeout, config.MIN_WAKE_REPLY_TIMEOUT, config.MAX_WAKE_REPLY_TIMEOUT),
+            (config.normalize_speech_pause_threshold, config.MIN_SPEECH_PAUSE_THRESHOLD, config.MAX_SPEECH_PAUSE_THRESHOLD),
+        )
+        for normalize, low, high in cases:
+            for value in (low, high, float(low), float(high)):
+                with self.subTest(normalize=normalize.__name__, value=value):
+                    self.assertEqual(normalize(value), value)
+
     def test_app_and_console_share_timeout_normalization(self):
         with windows_stubs():
             import app
