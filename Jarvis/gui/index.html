@@ -441,6 +441,10 @@
             color: #ff3c5a;
             text-shadow: 0 0 8px rgba(255, 60, 90, 0.6);
         }
+        .timer-badge.paused .timer-time {
+            color: #ffc857;
+            text-shadow: 0 0 8px rgba(255, 200, 87, 0.5);
+        }
 
         /* ========================================================= */
         /* ПАНЕЛЬ НАСТРОЕК API (STARK HUD MODAL)                     */
@@ -928,7 +932,7 @@
         <div class="corner br"></div>
         <!-- Обратный отсчёт таймера -->
         <div class="timer-badge" id="timerBadge">
-            <span class="timer-caption">ТАЙМЕР</span>
+            <span class="timer-caption" id="timerCaption">ТАЙМЕР</span>
             <span class="timer-time" id="timerTime">00:00</span>
             <span class="timer-label" id="timerLabel"></span>
         </div>
@@ -1573,6 +1577,7 @@
         // ТАЙМЕР: ОБРАТНЫЙ ОТСЧЁТ В УГЛУ
         // ===================================================================
         const timerBadge = document.getElementById('timerBadge');
+        const timerCaption = document.getElementById('timerCaption');
         const timerTime = document.getElementById('timerTime');
         const timerLabel = document.getElementById('timerLabel');
         let timerPolling = false;
@@ -1587,14 +1592,17 @@
 
         function renderTimer(state) {
             if (!state || !state.active) {
-                timerBadge.classList.remove('active', 'ending');
+                timerBadge.classList.remove('active', 'ending', 'paused');
                 return;
             }
             const left = Math.max(0, state.remaining | 0);
+            const paused = Boolean(state.paused);
+            timerCaption.textContent = paused ? 'ПАУЗА' : 'ТАЙМЕР';
             timerTime.textContent = formatTimer(left);
             timerLabel.textContent = state.label || '';
             timerLabel.style.display = state.label ? 'block' : 'none';
-            timerBadge.classList.toggle('ending', left <= 10);
+            timerBadge.classList.toggle('paused', paused);
+            timerBadge.classList.toggle('ending', !paused && left <= 10);
             timerBadge.classList.add('active');
         }
 

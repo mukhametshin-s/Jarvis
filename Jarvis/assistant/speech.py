@@ -257,7 +257,7 @@ class VoiceManager:
         profile = str(settings.get('voice_profile', 'jarvis')).lower()
         if profile in ('kseniya', 'xenia') and not selected_voice:
             selected_voice = 'irina'
-        if profile in ('aidar', 'eugene') and not selected_voice:
+        if profile in ('jarvis', 'pavel', 'aidar', 'eugene') and not selected_voice:
             selected_voice = 'pavel'
 
         voice_chosen = False
@@ -282,20 +282,34 @@ class VoiceManager:
         return engine
 
     @staticmethod
-    def _pick_pyttsx3_voice_id(engine):
-        """Возвращает id русского голоса pyttsx3, если он установлен."""
+    def _pick_pyttsx3_voice_id(engine, settings=None):
+        """Сохраняет предпочтение профиля; если его нет, выбирает любой русский голос."""
         try:
             voices = engine.getProperty("voices")
         except Exception:
             return None
+        settings = settings or {}
+        selected = str(settings.get('voice_name') or '').strip().lower()
+        profile = str(settings.get('voice_profile') or 'jarvis').lower().strip()
+        if not selected:
+            if profile in ('kseniya', 'xenia'):
+                selected = 'irina'
+            elif profile in ('jarvis', 'pavel', 'aidar', 'eugene'):
+                selected = 'pavel'
+        if selected:
+            for voice in voices:
+                name = str(getattr(voice, 'name', '') or '').lower()
+                vid = str(getattr(voice, 'id', '') or '').lower()
+                if (selected in name or selected in vid
+                        or selected == 'irina' and 'ирина' in name
+                        or selected == 'pavel' and 'павел' in name):
+                    return voice.id
         for voice in voices:
-            name = (voice.name or "").lower()
-            langs = str(getattr(voice, "languages", "")).lower()
-            vid = str(getattr(voice, "id", "")).lower()
-            if (
-                "russian" in name or "irina" in name or "pavel" in name
-                or "ru-ru" in langs or "ru_ru" in vid or "ru_ru" in name
-            ):
+            name = str(getattr(voice, 'name', '') or '').lower()
+            langs = str(getattr(voice, 'languages', '')).lower()
+            vid = str(getattr(voice, 'id', '')).lower()
+            if ('russian' in name or 'irina' in name or 'pavel' in name or 'ирина' in name or 'павел' in name
+                    or 'ru-ru' in langs or 'ru_ru' in vid or 'ru_ru' in name):
                 return voice.id
         return None
 
@@ -482,7 +496,7 @@ class VoiceManager:
             if not stopped.is_set():
                 # Выбираем русский голос один раз и озвучиваем всю фразу им же.
                 # Английский фрагмент больше не переключает pyttsx3 на en-US.
-                ru_id = self._pick_pyttsx3_voice_id(engine)
+                ru_id = self._pick_pyttsx3_voice_id(engine, settings)
                 if ru_id:
                     engine.setProperty("voice", ru_id)
                 engine.say(prepare_tts_text(text))

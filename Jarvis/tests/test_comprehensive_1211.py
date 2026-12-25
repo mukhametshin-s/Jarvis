@@ -152,6 +152,19 @@ class InstalledApps(unittest.TestCase):
         spawn.assert_called_once_with([r'C:\Music\Яндекс Музыка.exe'], cwd=r'C:\Music')
         web.assert_not_called()
 
+    def test_explicit_website_and_native_app_precedence(self):
+        for phrase in ('открой яндекс музыку', 'запусти яндекс музыку', 'открой приложение яндекс музыка'):
+            with patch.object(commands, 'open_yandex_music', return_value=True), \
+                    patch.object(commands, 'open_url', return_value=True) as site, \
+                    patch.object(commands, 'open_application', return_value=('launched', 'Яндекс Музыка', [])) as native:
+                self.assertIn('Яндекс Музыку', commands.handle_command(phrase))
+            site.assert_not_called()
+        with patch.object(commands, 'open_url', return_value=True) as site, \
+                patch.object(commands, 'open_application') as native:
+            self.assertIn('Открываю сайт', commands.handle_command('открой сайт яндекс музыка'))
+        site.assert_called_once_with('https://music.yandex.ru/')
+        native.assert_not_called()
+
     def test_roblox_classic_client_without_website(self):
         with patch.object(commands, '_local_executable', return_value=r'C:\Roblox\RobloxPlayerBeta.exe'), \
                 patch.object(commands, '_spawn_and_verify', return_value=True) as spawn, \
@@ -218,6 +231,23 @@ class Timers(unittest.TestCase):
         self.assertIn('продолжен', commands.handle_command('сними таймер с паузы'))
         self.assertEqual(commands.get_timer_remaining(), 260)
         self.assertEqual(commands.get_timer_label(), 'чай')
+
+    def test_paused_state_reaches_tools_and_hud(self):
+        from assistant import tools
+        with windows_stubs():
+            import app
+            api = app.JarvisJsApi()
+            self.assertEqual(api.get_timer_state(), {'active': False, 'remaining': 0, 'label': '', 'paused': False})
+            commands.start_timer(60, 'чай')
+            self.assertEqual(api.get_timer_state(), {'active': True, 'remaining': 60, 'label': 'чай', 'paused': False})
+            commands.pause_timer()
+            self.assertEqual(api.get_timer_state(), {'active': True, 'remaining': 60, 'label': 'чай', 'paused': True})
+            self.assertIn('паузе', tools.tool_get_timer_status())
+            self.assertIn('1 минуту', tools.tool_get_timer_status())
+            self.assertIn('паузе', commands.handle_command('сколько осталось'))
+            html = (ROOT / 'gui' / 'index.html').read_text(encoding='utf-8')
+            self.assertIn("paused ? 'ПАУЗА' : 'ТАЙМЕР'", html)
+            self.assertIn("classList.toggle('ending', !paused && left <= 10)", html)
 
     def test_modification_does_not_create_new_timer(self):
         self.assertIn('активного таймера нет', commands.handle_command('продли таймер на 2 минуты'))
@@ -307,6 +337,25 @@ class VoicesAndAlarm(unittest.TestCase):
                 manager._run_speech('Привет', {'voice_profile': 'kseniya', 'offline_tts': True}, threading.Event())
             sapi.assert_called_once()
             play.assert_called_once()
+
+    def test_pyttsx3_fallback_preserves_profile_when_both_russian_voices_exist(self):
+        from types import SimpleNamespace
+        with windows_stubs():
+            from assistant import speech
+            irina = SimpleNamespace(name='Microsoft Irina - Russian', languages=['ru-RU'], id='IRINA')
+            pavel = SimpleNamespace(name='Microsoft Pavel - Russian', languages=['ru-RU'], id='PAVEL')
+            for profile, wanted in (('jarvis', 'PAVEL'), ('kseniya', 'IRINA'), ('xenia', 'IRINA'),
+                                    ('aidar', 'PAVEL'), ('eugene', 'PAVEL')):
+                engine = MagicMock()
+                engine.getProperty.return_value = [irina, pavel]
+                settings = {'voice_profile': profile}
+                self.assertEqual(speech.VoiceManager._pick_pyttsx3_voice_id(engine, settings), wanted)
+                manager = speech.VoiceManager()
+                with patch.object(manager, '_setup_pyttsx3_engine', return_value=engine), \
+                        patch.object(manager, '_synthesize_jarvis_pcm', side_effect=RuntimeError('SAPI unavailable')):
+                    manager._run_speech('Привет', settings, threading.Event())
+                engine.setProperty.assert_called_once_with('voice', wanted)
+            self.assertEqual(speech.VoiceManager._pick_pyttsx3_voice_id(engine, {'voice_name': 'irina', 'voice_profile': 'aidar'}), 'IRINA')
 
     def test_alarm_is_long_and_has_three_melodies(self):
         with windows_stubs():

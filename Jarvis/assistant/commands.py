@@ -4164,7 +4164,11 @@ def _handle_open(command):
 
     if status == "launched":
 
-        return f"Запускаю {name}." if app is not None and app.key == "дота 2" else f"Открываю {name}."
+        if app is not None and app.key == "дота 2":
+            return f"Запускаю {name}."
+        if app is not None and app.key == "яндекс музыка":
+            return "Открываю Яндекс Музыку."
+        return f"Открываю {name}."
 
     if status == "ambiguous":
 

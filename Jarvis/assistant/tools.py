@@ -13,6 +13,7 @@ from assistant.commands import (
     format_file_search_results,
     get_open_apps as internal_get_open_apps,
     get_timer_remaining,
+    timer_paused,
     get_today_tasks,
     get_tomorrow_tasks,
     google_search as internal_google_search,
@@ -425,7 +426,9 @@ def tool_get_timer_status() -> str:
     """Сообщает, сколько времени осталось до срабатывания активного таймера."""
     try:
         res = get_timer_remaining()
-        return f"Осталось {format_duration(res)}." if res is not None else "Активный таймер сейчас не запущен."
+        if res is None:
+            return "Активный таймер сейчас не запущен."
+        return f"Таймер на паузе. Осталось {format_duration(res)}." if timer_paused() else f"Осталось {format_duration(res)}."
     except Exception as e:
         return f"Ошибка получения статуса таймера: {str(e)}"
 

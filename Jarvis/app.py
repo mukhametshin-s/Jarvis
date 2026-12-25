@@ -56,6 +56,7 @@ from assistant.commands import (
     get_help_for_topic,
     get_timer_remaining,
     get_timer_label,
+    timer_paused,
     shutdown_windows,
     restart_windows
 )
@@ -412,10 +413,10 @@ class JarvisJsApi:
         try:
             remaining = get_timer_remaining()
             if remaining is None:
-                return {"active": False, "remaining": 0, "label": ""}
-            return {"active": True, "remaining": int(remaining), "label": get_timer_label()}
+                return {"active": False, "remaining": 0, "label": "", "paused": False}
+            return {"active": True, "remaining": int(remaining), "label": get_timer_label(), "paused": timer_paused()}
         except Exception:
-            return {"active": False, "remaining": 0, "label": ""}
+            return {"active": False, "remaining": 0, "label": "", "paused": False}
 
     def get_dialog_history(self):
         """Возвращает историю недавних реплик для отображения в единой ленте диалога."""
