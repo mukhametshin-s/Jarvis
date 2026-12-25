@@ -9,14 +9,15 @@ except ImportError:
 import audioop
 import speech_recognition as sr
 
-from config import load_settings
+from config import DEFAULT_SPEECH_PAUSE_THRESHOLD, load_settings, normalize_speech_pause_threshold
 from assistant.speech import is_speaking, stop_speaking
 
 recognizer = sr.Recognizer()
 recognizer.operation_timeout = 10
 recognizer.dynamic_energy_threshold = True
-# Пауза, после которой фраза считается законченной. Короткая команда («открой Википедию»)
-# заканчивается быстро; в длинном вопросе люди делают паузы, поэтому там ждём дольше.
+# Пауза завершения фразы настраивается отдельно от общего таймаута диалога.
+# Короткая команда заканчивается быстро; в длинном вопросе допускается более
+# длинная внутренняя пауза. После порога VAD распознавание запускается сразу.
 recognizer.pause_threshold = 1.0
 SHORT_PAUSE_SECONDS = 0.7
 SHORT_PHRASE_SECONDS = 3.0
@@ -173,6 +174,14 @@ def _listen(timeout=None, phrase_time_limit=None):
     if phrase_time_limit is None:
         phrase_time_limit = settings.get("phrase_time_limit", 15)
 
+    # timeout ограничивает только ожидание начала речи. Пауза VAD ниже
+    # управляет концом фразы и не продлевает общий таймаут диалога.
+    pause_threshold = normalize_speech_pause_threshold(
+        settings.get("speech_pause_threshold", DEFAULT_SPEECH_PAUSE_THRESHOLD)
+    )
+    recognizer.pause_threshold = pause_threshold
+    short_pause_threshold = min(SHORT_PAUSE_SECONDS, pause_threshold)
+
     language = settings.get("language", "ru-RU")
 
     try:
@@ -194,10 +203,16 @@ def _listen(timeout=None, phrase_time_limit=None):
                     recognizer.adjust_for_ambient_noise(source, duration=0.2)
                     _last_noise_adjust = time.monotonic()
 
+            if source.CHUNK <= 0 or source.SAMPLE_RATE <= 0 or source.SAMPLE_WIDTH <= 0:
+                raise ValueError("Некорректные параметры аудиоустройства")
             seconds_per_buffer = float(source.CHUNK) / source.SAMPLE_RATE
-            long_pause = int(math.ceil(recognizer.pause_threshold / seconds_per_buffer))
-            short_pause = int(math.ceil(SHORT_PAUSE_SECONDS / seconds_per_buffer))
-            non_speaking_buffer_count = int(math.ceil(recognizer.non_speaking_duration / seconds_per_buffer))
+            long_pause = max(1, int(math.ceil(pause_threshold / seconds_per_buffer)))
+            short_pause = max(1, int(math.ceil(short_pause_threshold / seconds_per_buffer)))
+            # Даже при нулевом pre-roll нужно сохранить блок, на котором
+            # обнаружена речь, иначе первая фраза может попасть в AudioData пустой.
+            non_speaking_buffer_count = max(
+                1, int(math.ceil(recognizer.non_speaking_duration / seconds_per_buffer))
+            )
 
             # Таймаут — по часам, а не только по числу прочитанных блоков: если драйвер отдаёт
             # звук медленнее, 30 секунд ожидания растягивались на неопределённое время.
@@ -256,6 +271,9 @@ def _listen(timeout=None, phrase_time_limit=None):
             phrase_elapsed = 0
             pause_count = 0
             speech_level = energy
+            # Считаем только речевые блоки: пауза не должна уменьшать длительность
+            # фразы и заставлять VAD переключаться между коротким и длинным порогом.
+            speech_duration = seconds_per_buffer
 
             while True:
                 if listen_abort_event.is_set():
@@ -279,12 +297,14 @@ def _listen(timeout=None, phrase_time_limit=None):
                 speech_level = max(speech_level, energy)
                 if energy > max(recognizer.energy_threshold, speech_level * SPEECH_END_RATIO):
                     pause_count = 0
+                    speech_duration += seconds_per_buffer
                 else:
                     pause_count += 1
 
-                spoken = phrase_elapsed - pause_count * seconds_per_buffer
-                if pause_count > (short_pause if spoken <= SHORT_PHRASE_SECONDS else long_pause):
-                    # Пользователь закончил говорить
+                required_pause = short_pause if speech_duration <= SHORT_PHRASE_SECONDS else long_pause
+                if pause_count >= required_pause:
+                    # Конец речи определён: сразу передаём аудио в распознавание,
+                    # не ждём остаток активного таймаута.
                     break
 
             if listen_abort_event.is_set():

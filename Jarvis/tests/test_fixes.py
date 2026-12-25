@@ -1,3 +1,4 @@
+import ast
 import json
 import sys
 import unittest
@@ -308,7 +309,14 @@ class Wiring(unittest.TestCase):
     def test_main_uses_config_is_yes(self):
         source = (ROOT / 'main.py').read_text(encoding='utf-8')
         self.assertNotIn('def is_yes', source)
-        self.assertRegex(source, r'from config import [^\n]*\bis_yes\b')
+        tree = ast.parse(source)
+        imported = {
+            alias.name
+            for node in ast.walk(tree)
+            if isinstance(node, ast.ImportFrom) and node.module == 'config'
+            for alias in node.names
+        }
+        self.assertIn('is_yes', imported)
 
     def test_voice_name_may_be_null(self):
         stubs = {name: MagicMock() for name in ('winsound', 'pyaudio', 'pythoncom', 'pyttsx3', 'win32com',

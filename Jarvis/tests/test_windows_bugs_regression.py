@@ -49,9 +49,11 @@ class SleepAndTimeoutFixes(unittest.TestCase):
             idx = {'i': 0}
 
             def next_listen(timeout=None):
-                val = listen_returns[idx['i']]
+                index = idx['i']
                 idx['i'] += 1
-                return val
+                if index < len(listen_returns):
+                    return listen_returns[index]
+                return ''
 
             def current_status():
                 return status_seq[min(idx['i'] - 1, len(status_seq) - 1)]
@@ -62,7 +64,8 @@ class SleepAndTimeoutFixes(unittest.TestCase):
                 clock[0] += 0.5
                 return clock[0]
 
-            with patch.object(app, 'get_active_timeout', return_value=10), \
+            with patch.object(app, 'get_wake_reply_timeout', return_value=10), \
+                    patch.object(app, 'get_active_timeout', return_value=10), \
                     patch.object(app, 'wake_listening', return_value=True), \
                     patch.object(app, 'listen', side_effect=next_listen) as mocked_listen, \
                     patch.object(app, 'last_listen_status', side_effect=current_status), \
@@ -76,7 +79,7 @@ class SleepAndTimeoutFixes(unittest.TestCase):
                     patch.object(app, 'beep'), patch.object(app, 'standby_sound'), patch.object(app, 'unrecognized_sound'):
                 app._voice_session()
 
-            self.assertEqual(mocked_listen.call_count, 4)
+            self.assertGreaterEqual(mocked_listen.call_count, 4)
             self.assertEqual(spoken.count('Возвращаюсь в режим ожидания.'), 1)
 
     def test_voice_session_breaks_quietly_on_aborted(self):

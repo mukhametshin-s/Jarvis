@@ -15,16 +15,9 @@ _ONECORE_PAVEL_TOKEN = (
     r"HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Speech_OneCore\Voices\Tokens\MSTTS_V110_ruRU_PavelM"
 )
 
-_ONECORE_VOICES_CATEGORY = r"HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Speech_OneCore\Voices"
-_SAPI_VOICES_CATEGORY = r"HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Speech\Voices"
-
 _LATIN_RE = re.compile(r"[A-Za-z]")
 _CYRILLIC_RE = re.compile(r"[\u0400-\u04FF]")
 _WORDCHAR_RE = re.compile(r"\w", re.UNICODE)
-_ENGLISH_PREFERRED_NAMES = ("mark", "david", "george", "guy", "james", "richard", "ryan")
-
-_english_token_cache = {"loaded": False, "id": None}
-_english_token_lock = threading.Lock()
 
 
 def split_by_language(text: str):
@@ -71,6 +64,80 @@ def has_english(text: str) -> bool:
     return bool(_LATIN_RE.search(str(text or "")))
 
 
+# TTS всегда использует один русский голос. Латинские термины заменяются
+# фонетическим написанием, чтобы SAPI не переключался на другой диктор.
+_LATIN_WORD_RE = re.compile(r"[A-Za-z]+(?:['’][A-Za-z]+)*")
+_TTS_TERMS = {
+    "chrome": "Хром", "chromium": "Хром", "telegram": "Телеграм",
+    "whatsapp": "Ватсап", "minecraft": "Майнкрафт", "wikipedia": "Википедия",
+    "youtube": "Ютуб", "google": "Гугл", "yandex": "Яндекс", "python": "Пайтон",
+    "jarvis": "Джарвис", "friday": "Фрайдей", "vs": "Ви-эс", "vscode": "Ви-эс код",
+    "code": "Код", "api": "ей-пи-ай", "tts": "ти-ти-эс", "pc": "пи-си",
+    "ok": "окей", "hello": "Хеллоу", "world": "Ворлд", "browser": "Браузер",
+    "steam": "Стим", "discord": "Дискорд", "spotify": "Спотифай", "vlc": "Ви-эл-си",
+    "word": "Ворд", "excel": "Эксел", "powerpoint": "Пауэрпойнт", "notepad": "Блокнот",
+    "calc": "Калькулятор", "calculator": "Калькулятор", "i": "Ай",
+    "how": "Хау", "are": "Ар", "you": "Ю", "the": "Зэ", "and": "Энд",
+    "open": "Опен", "play": "Плей", "music": "Мьюзик", "song": "Сонг",
+    "time": "Тайм", "what": "Уот", "is": "Из", "my": "Май", "me": "Ми",
+    "please": "Плиз", "thanks": "Тхэнкс", "don't": "Донт", "can't": "Кант",
+    "won't": "Вонт", "i'm": "Ай м", "it's": "Итс", "that's": "Зетс", "what's": "Уотс",
+}
+_ACRONYM_LETTERS = {
+    "a": "эй", "b": "би", "c": "си", "d": "ди", "e": "и", "f": "эф",
+    "g": "джи", "h": "эйч", "i": "ай", "j": "джей", "k": "кей", "l": "эл",
+    "m": "эм", "n": "эн", "o": "оу", "p": "пи", "q": "кью", "r": "ар",
+    "s": "эс", "t": "ти", "u": "ю", "v": "ви", "w": "дабл-ю", "x": "экс",
+    "y": "вай", "z": "зед",
+}
+_ACRONYM_WORDS = {
+    "api", "tts", "pc", "vlc", "cpu", "gpu", "ram", "ssd", "http", "https",
+    "url", "ip", "wifi", "usb", "pdf", "html", "css", "js", "ai",
+}
+_ENG_SOUND = {
+    "a": "а", "b": "б", "c": "к", "d": "д", "e": "э", "f": "ф", "g": "г",
+    "h": "х", "i": "и", "j": "дж", "k": "к", "l": "л", "m": "м", "n": "н",
+    "o": "о", "p": "п", "q": "к", "r": "р", "s": "с", "t": "т", "u": "у",
+    "v": "в", "w": "в", "x": "кс", "y": "и", "z": "з",
+}
+_ENG_DIGRAPHS = (
+    ("tion", "шн"), ("sion", "шн"), ("tch", "ч"), ("igh", "ай"),
+    ("ch", "ч"), ("sh", "ш"), ("ph", "ф"), ("th", "с"), ("wh", "в"),
+    ("ck", "к"), ("qu", "кв"), ("ng", "нг"), ("ee", "и"), ("ea", "и"),
+    ("oo", "у"), ("ou", "ау"), ("ow", "ау"), ("ai", "эй"), ("ay", "эй"),
+    ("ey", "эй"), ("ie", "и"), ("er", "эр"), ("or", "ор"), ("ar", "ар"),
+)
+
+
+def _transliterate_english_word(word: str) -> str:
+    lower = word.lower().replace("’", "'")
+    if lower in _TTS_TERMS:
+        return _TTS_TERMS[lower]
+    # Известные аббревиатуры читаем по буквам в любом регистре. Обычное
+    # uppercase-слово не превращаем в набор букв без необходимости.
+    if lower in _ACRONYM_WORDS:
+        return "-".join(_ACRONYM_LETTERS.get(ch, ch) for ch in lower)
+    lower = lower.replace("'", "")
+    result = []
+    index = 0
+    while index < len(lower):
+        for source, target in _ENG_DIGRAPHS:
+            if lower.startswith(source, index):
+                result.append(target)
+                index += len(source)
+                break
+        else:
+            char = lower[index]
+            result.append(_ENG_SOUND.get(char, char))
+            index += 1
+    return "".join(result)
+
+
+def prepare_tts_text(text: str) -> str:
+    """Возвращает текст для единого русского TTS без переключения языка голоса."""
+    return _LATIN_WORD_RE.sub(lambda match: _transliterate_english_word(match.group(0)), str(text or ""))
+
+
 def _is_speakable(text: str) -> bool:
     return bool(_WORDCHAR_RE.search(text))
 
@@ -107,45 +174,6 @@ def _downmix_to_mono(pcm_bytes: bytes, channels: int) -> bytes:
     for i in range(usable // channels):
         out[i] = sum(samples[i * channels:(i + 1) * channels]) // channels
     return out.tobytes()
-
-
-def _find_english_voice_token_id():
-    """Ищет установленный английский голос SAPI/OneCore (предпочтительно мужской en-US)."""
-    with _english_token_lock:
-        if _english_token_cache["loaded"]:
-            return _english_token_cache["id"]
-        best_id, best_score = None, -1
-        for category_id in (_ONECORE_VOICES_CATEGORY, _SAPI_VOICES_CATEGORY):
-            try:
-                category = win32com.client.Dispatch("SAPI.SpObjectTokenCategory")
-                category.SetId(category_id, False)
-                tokens = category.EnumerateTokens()
-                count = int(tokens.Count)
-            except Exception:
-                continue
-            for i in range(count):
-                try:
-                    token = tokens.Item(i)
-                    lang_attr = str(token.GetAttribute("Language") or "")
-                    primary = int(lang_attr.split(";")[0].strip(), 16) if lang_attr else 0
-                    if primary & 0x3FF != 0x09:  # 0x09 - английский язык
-                        continue
-                    gender = str(token.GetAttribute("Gender") or "").lower()
-                    name = str(token.GetAttribute("Name") or token.GetDescription() or "").lower()
-                except Exception:
-                    continue
-                score = 1
-                if primary == 0x409:
-                    score += 2
-                if gender == "male":
-                    score += 4
-                if any(n in name for n in _ENGLISH_PREFERRED_NAMES):
-                    score += 1
-                if score > best_score:
-                    best_id, best_score = token.Id, score
-        _english_token_cache["loaded"] = True
-        _english_token_cache["id"] = best_id
-        return best_id
 
 
 def _apply_jarvis_effect(pcm_bytes: bytes, sample_rate: int = 22050, channels: int = 1) -> bytes:
@@ -216,38 +244,25 @@ class VoiceManager:
         return engine
 
     @staticmethod
-    def _pick_pyttsx3_voice_id(engine, english: bool):
-        """Возвращает id английского (english=True) или русского голоса pyttsx3, если он есть."""
+    def _pick_pyttsx3_voice_id(engine):
+        """Возвращает id русского голоса pyttsx3, если он установлен."""
         try:
             voices = engine.getProperty("voices")
         except Exception:
             return None
-        best_id, best_score = None, 0
         for voice in voices:
             name = (voice.name or "").lower()
             langs = str(getattr(voice, "languages", "")).lower()
             vid = str(getattr(voice, "id", "")).lower()
-            if english:
-                is_match = (
-                    "english" in name or "en-us" in langs or "en-gb" in langs
-                    or "en_us" in vid or "en-us" in vid or "enus" in vid
-                    or any(n in name for n in ("david", "zira", "mark", "hazel", "george"))
-                )
-            else:
-                is_match = "russian" in name or "irina" in name or "pavel" in name or "ru-ru" in langs or "ru_ru" in vid
-            if not is_match:
-                continue
-            score = 1 + (2 if any(n in name for n in _ENGLISH_PREFERRED_NAMES) and english else 0)
-            if score > best_score:
-                best_id, best_score = voice.id, score
-        return best_id
+            if (
+                "russian" in name or "irina" in name or "pavel" in name
+                or "ru-ru" in langs or "ru_ru" in vid or "ru_ru" in name
+            ):
+                return voice.id
+        return None
 
-    def _synthesize_segment_pcm(self, text: str, token_id: str, settings: dict, english: bool = False):
-        """Синтезирует один фрагмент выбранным голосом SAPI, возвращает (pcm, rate, channels).
-
-        english=True: фрагмент помечается языком en-US (0x409), а понижение тона, рассчитанное на
-        русский голос Pavel, не применяется — иначе английский звучит глухо и «неразборчиво».
-        """
+    def _synthesize_segment_pcm(self, text: str, token_id: str, settings: dict):
+        """Синтезирует текст выбранным токеном SAPI без смены диктора."""
         voice = win32com.client.Dispatch("SAPI.SpVoice")
         token = win32com.client.Dispatch("SAPI.SpObjectToken")
         token.SetId(token_id)
@@ -266,11 +281,9 @@ class VoiceManager:
         voice.AudioOutputStream = mem
 
         safe_text = xml_escape(text)
-        if english:
-            ssml = f"<lang langid='409'>{safe_text}</lang>"
-        else:
-            # Понижаем тембр для спокойного баритона в стиле Д.Ж.А.Р.В.И.С.
-            ssml = f"<pitch absmiddle='-4'>{safe_text}</pitch>"
+        # Понижаем тембр для спокойного баритона в стиле Д.Ж.А.Р.В.И.С.
+        # Не добавляем <lang>: он может заставить SAPI выбрать другой голос.
+        ssml = f"<pitch absmiddle='-4'>{safe_text}</pitch>"
         voice.Speak(ssml, 8)  # 8 = SVSFIsXML
 
         pcm_bytes = bytes(mem.GetData())
@@ -278,41 +291,27 @@ class VoiceManager:
         return pcm_bytes, int(fmt.SamplesPerSec), int(fmt.Channels)
 
     def _synthesize_jarvis_pcm(self, text: str, settings: dict, with_effect: bool = True):
-        """Синтезирует речь: русский - голосом Pavel, английские фразы - английским голосом."""
-        segments = split_by_language(text)
-        english_id = _find_english_voice_token_id() if any(l == "en" for l, _ in segments) else None
+        """Синтезирует всю фразу одним русским голосом Pavel.
 
-        chunks = []  # [(pcm, rate, channels)]
-        for lang, part in segments:
-            if not _is_speakable(part):
-                continue
-            result = None
-            if lang == "en" and english_id:
-                try:
-                    result = self._synthesize_segment_pcm(part, english_id, settings, english=True)
-                except Exception as e:
-                    print(f"⚠️ Английский голос недоступен ({e}), читаю фрагмент голосом Pavel.")
-            if result is None:
-                result = self._synthesize_segment_pcm(part, _ONECORE_PAVEL_TOKEN, settings)
-            if result[0]:
-                chunks.append(result)
-
-        if not chunks:
+        Латинские слова заранее транслитерируются. Это убирает резкую смену
+        тембра и не даёт SAPI самостоятельно переключаться на английский голос.
+        """
+        prepared = prepare_tts_text(text)
+        if not _is_speakable(prepared):
             return b"", 22050, 1
 
-        # Все голоса сводим к моно и приводим к частоте первого фрагмента:
-        # иначе фрагмент с другим числом каналов молча терялся бы.
-        sample_rate = chunks[0][1]
-        parts = []
-        for pcm, rate, ch in chunks:
-            mono = _downmix_to_mono(pcm, ch)
-            parts.append(_resample_mono16(mono, rate, sample_rate))
-        pcm_bytes = b"".join(parts)
+        pcm_bytes, sample_rate, channels = self._synthesize_segment_pcm(
+            prepared, _ONECORE_PAVEL_TOKEN, settings
+        )
+        if not pcm_bytes:
+            return b"", sample_rate, 1
+
+        # Даже если драйвер вернул стерео, воспроизведение остаётся моно,
+        # как и при едином русском профиле голоса.
+        pcm_bytes = _downmix_to_mono(pcm_bytes, channels)
         channels = 1
-
-        if with_effect and pcm_bytes:
+        if with_effect:
             pcm_bytes = _apply_jarvis_effect(pcm_bytes, sample_rate, channels=channels)
-
         return pcm_bytes, sample_rate, channels
 
     def _get_pyaudio(self):
@@ -421,22 +420,12 @@ class VoiceManager:
             except Exception:
                 pass
             if not stopped.is_set():
-                segments = split_by_language(text)
-                if any(lang == "en" for lang, _ in segments):
-                    en_id = self._pick_pyttsx3_voice_id(engine, english=True)
-                    ru_id = self._pick_pyttsx3_voice_id(engine, english=False)
-                    if en_id:
-                        for lang, part in segments:
-                            if not _is_speakable(part):
-                                continue
-                            voice_id = en_id if lang == "en" else ru_id
-                            if voice_id:
-                                engine.setProperty("voice", voice_id)
-                            engine.say(part)
-                    else:
-                        engine.say(text)
-                else:
-                    engine.say(text)
+                # Выбираем русский голос один раз и озвучиваем всю фразу им же.
+                # Английский фрагмент больше не переключает pyttsx3 на en-US.
+                ru_id = self._pick_pyttsx3_voice_id(engine)
+                if ru_id:
+                    engine.setProperty("voice", ru_id)
+                engine.say(prepare_tts_text(text))
                 engine.runAndWait()
         except Exception as exc:
             print("Ошибка синтеза речи:", exc)

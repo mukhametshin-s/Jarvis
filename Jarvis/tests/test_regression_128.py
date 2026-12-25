@@ -154,9 +154,28 @@ class UnrecognizedSignal(unittest.TestCase):
         self.assertNotEqual(freqs, [1500, 1100, 750])  # не путаем с сигналом ожидания
 
     def test_session_plays_unrecognized_sound_on_unclear_speech(self):
-        source = app_text()
-        self.assertIn('unrecognized_sound()', source)
-        self.assertIn('if status in ("unrecognized", "error")', source)
+        import app
+        lock = MagicMock()
+        lock.locked.return_value = False
+        with patch.object(app, 'is_running', True), \
+                patch.object(app, 'command_lock', lock), \
+                patch.object(app, 'pending_action', None), \
+                patch.object(app, 'get_active_timeout', return_value=15), \
+                patch.object(app, 'listen', side_effect=['', '']), \
+                patch.object(app, 'last_listen_status', side_effect=['unrecognized', 'aborted']), \
+                patch.object(app.time, 'monotonic', return_value=0), \
+                patch.object(app, 'process_command'), \
+                patch.object(app, 'activation_sound'), \
+                patch.object(app, 'update_ui_state'), \
+                patch.object(app, 'speak'), \
+                patch.object(app, 'stop_speaking'), \
+                patch.object(app, 'standby_sound'), \
+                patch.object(app, 'return_to_idle'), \
+                patch.object(app, 'unrecognized_sound') as unclear:
+            app.stop_dialog.clear()
+            self.addCleanup(app.stop_dialog.clear)
+            app._voice_dialog('который час')
+        unclear.assert_called_once_with()
 
 
 # ---------------------------------------------------------------------------
@@ -279,7 +298,7 @@ class ThreeDDesign(unittest.TestCase):
 
 
 # ---------------------------------------------------------------------------
-# 9) Английская озвучка: языковой тег и без понижения тона
+# 9) Английские термины озвучиваются одним русским голосом
 # ---------------------------------------------------------------------------
 class EnglishVoice(unittest.TestCase):
     def setUp(self):
@@ -289,7 +308,7 @@ class EnglishVoice(unittest.TestCase):
         from assistant import speech
         self.speech = speech
 
-    def _speak_ssml(self, english):
+    def _speak_ssml(self):
         win32 = sys.modules['win32com.client']
         voice = MagicMock()
         mem = MagicMock()
@@ -298,23 +317,24 @@ class EnglishVoice(unittest.TestCase):
         mem.Format.GetWaveFormatEx.return_value.Channels = 1
         win32.Dispatch.side_effect = lambda name: {'SAPI.SpVoice': voice, 'SAPI.SpMemoryStream': mem}.get(name, MagicMock())
         with patch.object(self.speech, 'load_settings', return_value={'speech_rate': 210}):
-            self.speech.VoiceManager()._synthesize_segment_pcm('Hello world', 'token', {'speech_rate': 210},
-                                                              english=english)
+            self.speech.VoiceManager()._synthesize_segment_pcm('Hello world', 'token', {'speech_rate': 210})
         return voice.Speak.call_args.args[0]
 
-    def test_english_segment_is_tagged_en_us_without_pitch_drop(self):
-        ssml = self._speak_ssml(english=True)
-        self.assertIn("langid='409'", ssml)
-        self.assertNotIn('absmiddle', ssml)
+    def test_english_segment_never_switches_language_or_voice(self):
+        ssml = self._speak_ssml()
+        self.assertNotIn("langid='409'", ssml)
+        self.assertIn("absmiddle='-4'", ssml)
 
     def test_russian_segment_keeps_baritone_pitch(self):
-        ssml = self._speak_ssml(english=False)
+        ssml = self._speak_ssml()
         self.assertIn("absmiddle='-4'", ssml)
         self.assertNotIn('langid', ssml)
 
-    def test_english_is_routed_with_english_flag(self):
+    def test_english_is_prepared_for_single_russian_voice(self):
         source = (ROOT / 'assistant' / 'speech.py').read_text(encoding='utf-8')
-        self.assertIn('english=True', source)
+        self.assertIn('prepare_tts_text(text)', source)
+        self.assertNotIn('english=True', source)
+        self.assertNotIn('_find_english_voice_token_id', source)
 
 
 # ---------------------------------------------------------------------------
@@ -612,16 +632,23 @@ class SpeakFileNameOnly(unittest.TestCase):
 
 
 class VersionConsistency(unittest.TestCase):
-    """Версия 1.2.9 одинакова в приложении, установщике, package.json и инструкции по релизу."""
+    """Версия 1.2.10 одинакова во всех artifact и инструкциях по релизу."""
 
     def test_versions_match(self):
         import json
         import app_version
-        self.assertEqual(app_version.__version__, '1.2.9')
-        self.assertIn('#define AppVersion "1.2.9"', (ROOT / 'Windows.iss').read_text(encoding='utf-8'))
+        version = '1.2.10'
+        self.assertEqual(app_version.__version__, version)
+        self.assertIn(f'#define AppVersion "{version}"', (ROOT / 'Windows.iss').read_text(encoding='utf-8'))
         package = json.loads((ROOT.parent / 'package.json').read_text(encoding='utf-8'))
-        self.assertEqual(package['version'], '1.2.9')
-        self.assertIn('git tag v1.2.9', (ROOT.parent / 'WINDOWS.md').read_text(encoding='utf-8'))
+        self.assertEqual(package['version'], version)
+        lock = json.loads((ROOT.parent / 'package-lock.json').read_text(encoding='utf-8'))
+        self.assertEqual(lock['version'], version)
+        self.assertEqual(lock['packages']['']['version'], version)
+        self.assertEqual(lock['name'], package['name'])
+        self.assertIn(f'git tag v{version}', (ROOT.parent / 'WINDOWS.md').read_text(encoding='utf-8'))
+        self.assertIn(f'**{version}**', (ROOT.parent / 'README.md').read_text(encoding='utf-8'))
+        self.assertIn(f'**{version}**', (ROOT / 'README.md').read_text(encoding='utf-8'))
 
 
 if __name__ == '__main__':

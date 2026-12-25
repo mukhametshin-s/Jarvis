@@ -23,7 +23,11 @@ import webview
 
 from assistant.listener import listen, last_listen_status
 from app_version import __version__
-from config import wake_word, wake_command, load_settings, is_yes, sanitize_settings_update, LOG_FILE
+from config import (
+    DEFAULT_ACTIVE_TIMEOUT, DEFAULT_WAKE_REPLY_TIMEOUT, DEFAULT_SPEECH_PAUSE_THRESHOLD,
+    wake_word, wake_command, load_settings, is_yes, sanitize_settings_update,
+    normalize_active_timeout, normalize_wake_reply_timeout, LOG_FILE,
+)
 from assistant.speech import (
     speak,
     beep,
@@ -73,7 +77,6 @@ _ui_dialog_lock = threading.Lock()
 SECRET_MASK = "••••••••"
 _SECRET_KEYS = ("gemini_api_key", "openrouter_api_key")
 
-DEFAULT_ACTIVE_TIMEOUT = 15  # секунд тишины после активации/последней команды
 WAKE_POLL_TIMEOUT = 0.5  # шаг опроса микрофона в спящем режиме: пробуждение без лишней задержки
 
 dialog_active = False  # идёт голосовой диалог: микрофон ждёт команду или ответ на вопрос
@@ -81,14 +84,29 @@ stop_dialog = threading.Event()
 
 
 def get_active_timeout():
-    """Время ожидания команды в активном режиме; читается из настроек при каждом ожидании."""
+    """Время ожидания команды после активации: всегда безопасные 10–15 секунд."""
     try:
         value = load_settings().get("active_timeout", DEFAULT_ACTIVE_TIMEOUT)
     except Exception:
         return DEFAULT_ACTIVE_TIMEOUT
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or value <= 0:
-        return DEFAULT_ACTIVE_TIMEOUT
-    return value
+    return normalize_active_timeout(value)
+
+
+def get_wake_reply_timeout():
+    """Время ожидания первой речи после слова активации или клика.
+
+    Для старых частичных конфигов используется active_timeout как совместимый
+    fallback; в обычном load_settings() новый ключ уже имеет значение 15 секунд.
+    """
+    try:
+        settings = load_settings()
+        value = settings.get(
+            "wake_reply_timeout",
+            settings.get("active_timeout", DEFAULT_WAKE_REPLY_TIMEOUT),
+        )
+    except Exception:
+        return DEFAULT_WAKE_REPLY_TIMEOUT
+    return normalize_wake_reply_timeout(value)
 
 
 def wake_listening() -> bool:
@@ -124,12 +142,8 @@ def stop_listening():
         pass
 
 
-def stop_session():
-    """«Остановись»: речь и текущее слушание прекращаются, ассистент уходит спать.
-
-    Спящий режим — это ожидание слова активации, а не отключённый микрофон:
-    заново звать ассистента можно голосом («пятница»), клик по сфере не нужен.
-    """
+def _clear_dialog_state():
+    """Отменяет отложенное подтверждение и служебные сигналы активации."""
     global pending_action
     pending_action = None
     while not command_queue.empty():
@@ -137,6 +151,15 @@ def stop_session():
             command_queue.get_nowait()
         except queue.Empty:
             break
+
+
+def stop_session():
+    """«Остановись»: речь и текущее слушание прекращаются, ассистент уходит спать.
+
+    Спящий режим — это ожидание слова активации, а не отключённый микрофон:
+    заново звать ассистента можно голосом («пятница»), клик по сфере не нужен.
+    """
+    _clear_dialog_state()
     stop_speaking()
     stop_listening()
     print("🔇 Сессия остановлена, возвращаюсь в спящий режим.")
@@ -277,6 +300,7 @@ class JarvisJsApi:
 
     def stop_speech(self):
         print("⏹️ Речь прервана кнопкой СТОП в UI.")
+        _clear_dialog_state()
         stop_speaking()
         stop_listening()
         return_to_idle()
@@ -286,11 +310,13 @@ class JarvisJsApi:
         слушает — завершает сессию, спит — активирует. Основной — слово активации."""
         if is_speaking():
             print("⏹️ Прерывание по клику на сферу.")
+            _clear_dialog_state()
             stop_speaking()
             stop_listening()
             return_to_idle()
         elif dialog_active and not command_lock.locked():
             print("🔇 Сессия завершена по клику на сферу.")
+            _clear_dialog_state()
             stop_listening()
             return_to_idle()
         else:
@@ -322,6 +348,7 @@ class JarvisJsApi:
                 shutdown_app()
                 return
             if action == "sleep":
+                _clear_dialog_state()
                 stop_speaking()
                 update_ui_state("speaking", "Поняла, до связи.")
                 speak("Поняла, до связи.", block=True)
@@ -424,6 +451,15 @@ class JarvisJsApi:
             "ollama_model": settings.get("ollama_model", "qwen3:8b"),
             "microphone_index": settings.get("microphone_index", None),
             "speech_rate": settings.get("speech_rate", 210),
+            "active_timeout": settings.get("active_timeout", DEFAULT_ACTIVE_TIMEOUT),
+            "wake_reply_timeout": settings.get(
+                "wake_reply_timeout", DEFAULT_WAKE_REPLY_TIMEOUT
+            ),
+            "listen_timeout": settings.get("listen_timeout", 30),
+            "phrase_time_limit": settings.get("phrase_time_limit", 15),
+            "speech_pause_threshold": settings.get(
+                "speech_pause_threshold", DEFAULT_SPEECH_PAUSE_THRESHOLD
+            ),
             "voice_profile": settings.get("voice_profile", "jarvis"),
             "voice_responses": settings.get("voice_responses", True),
             "wake_word_listening": settings.get("wake_word_listening", True),
@@ -528,7 +564,10 @@ def _voice_session():
         background = wake_listening()
         first_command = None
         try:
-            command_queue.get(block=not background, timeout=0.5)
+            queued_command = command_queue.get(block=not background, timeout=0.5)
+            # Клик по сфере только открывает сессию; служебный сигнал не является
+            # текстовой командой и не должен уходить в process_command().
+            first_command = None if queued_command == "__FORCE_WAKE__" else queued_command
         except queue.Empty:
             if not background:
                 continue
@@ -554,18 +593,35 @@ def _voice_dialog(first_command=None):
     из программы. Возвращает "exit", если попросили закрыть программу.
     """
     print("\n⚡ Сфера Джарвиса активирована!")
-    update_ui_state("listening", "Слушаю вас...")
-    if not first_command:
+    initial_wake_reply = not first_command
+    update_ui_state(
+        "listening",
+        "Слушаю... говорите команду" if initial_wake_reply else "Слушаю вас...",
+    )
+    if initial_wake_reply:
         activation_sound()
 
-    # Шум и нераспознанная речь не завершают ожидание раньше срока
-    timeout_budget = get_active_timeout()
+    # После wake word даём отдельные 15 секунд на первую фразу. Шум,
+    # нераспознанная речь и досрочный timeout не завершают ожидание раньше срока.
+    timeout_budget = (
+        get_wake_reply_timeout() if initial_wake_reply else get_active_timeout()
+    )
     deadline = time.monotonic() + timeout_budget
     fresh_wait = True
     command = first_command
+    first_reply_pending = initial_wake_reply
     while is_running and not command_lock.locked() and not stop_dialog.is_set():
         if not command:
-            remaining = timeout_budget if fresh_wait else max(1.0, deadline - time.monotonic())
+            if fresh_wait:
+                remaining = timeout_budget
+            else:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    stop_speaking()
+                    standby_sound()
+                    return_to_idle()
+                    speak("Возвращаюсь в режим ожидания.", block=True)
+                    return
             fresh_wait = False
             command = listen(timeout=remaining)
             if command_lock.locked() or stop_dialog.is_set():
@@ -575,12 +631,19 @@ def _voice_dialog(first_command=None):
             status = last_listen_status()
             if status == "aborted":
                 return
-            if status in ("unrecognized", "error") and time.monotonic() < deadline:
-                if status == "error":
-                    time.sleep(0.1)
-                else:
+            remaining = deadline - time.monotonic()
+            if remaining > 0:
+                # listen() может завершиться раньше дедлайна из-за шума,
+                # ошибки драйвера или короткого внутреннего timeout. Продолжаем
+                # ждать оставшееся время вместо мгновенного «не расслышала».
+                if status == "unrecognized" and not first_reply_pending:
                     unrecognized_sound()
                     update_ui_state("listening", "Не расслышала, повторите...")
+                    time.sleep(min(0.05, remaining))
+                elif status == "error":
+                    time.sleep(min(0.1, remaining))
+                else:
+                    time.sleep(min(0.1, remaining))
                 continue
             # Тишина дольше таймаута — возвращаемся в спящий режим, ждём «пятницу»
             stop_speaking()
@@ -598,6 +661,7 @@ def _voice_dialog(first_command=None):
             shutdown_app()
             return "exit"
         if action == "sleep":
+            _clear_dialog_state()
             stop_speaking()
             update_ui_state("speaking", "Поняла, до связи.")
             speak("Поняла, до связи.", block=True)
@@ -611,10 +675,14 @@ def _voice_dialog(first_command=None):
 
         if wake_command(command) == "":  # сказали только «Пятница» — ждём саму команду
             command = None
+            first_reply_pending = True
+            timeout_budget = get_wake_reply_timeout()
             deadline = time.monotonic() + timeout_budget
             fresh_wait = True
+            update_ui_state("listening", "Слушаю... говорите команду")
             continue
 
+        first_reply_pending = False
         with command_lock:
             process_command(command, is_voice=True)
         command = None

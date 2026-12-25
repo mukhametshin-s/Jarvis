@@ -53,13 +53,22 @@ class MicrophoneOff(unittest.TestCase):
         self.settings = dict(config.DEFAULT_SETTINGS)
         self.heard = []
         self.phrases = []
+        self.clock = [100.0]
+
+        def fake_speak(text, block=True):
+            if 'Возвращаюсь в режим ожидания' in text:
+                app.is_running = False
+
         for name, value in (('load_settings', lambda: dict(self.settings)), ('listen', self.listen),
-                            ('is_speaking', lambda: False), ('speak', MagicMock()), ('stop_speaking', MagicMock()),
+                            ('is_speaking', lambda: False), ('speak', MagicMock(side_effect=fake_speak)), ('stop_speaking', MagicMock()),
                             ('activation_sound', MagicMock()), ('beep', MagicMock()), ('standby_sound', MagicMock()), ('unrecognized_sound', MagicMock()), ('update_ui_state', MagicMock()),
                             ('last_listen_status', lambda: 'timeout')):
             patcher = patch.object(app, name, value)
             patcher.start()
             self.addCleanup(patcher.stop)
+        patcher = patch.object(app.time, 'monotonic', lambda: self.clock[0])
+        patcher.start()
+        self.addCleanup(patcher.stop)
         real_sleep = self.sleep = time.sleep
         patcher = patch.object(app.time, 'sleep', lambda seconds: real_sleep(min(seconds, 0.01)))
         patcher.start()
@@ -69,7 +78,12 @@ class MicrophoneOff(unittest.TestCase):
 
     def listen(self, timeout=None):
         self.heard.append(timeout)
-        return self.phrases.pop(0) if self.phrases else ''
+        if self.phrases:
+            return self.phrases.pop(0)
+        # Детерминированно приближаем дедлайн, чтобы тест не ждал реальные
+        # 15 секунд после исправления повторных ожиданий.
+        self.clock[0] += 20
+        return ''
 
     def run_session(self, process=None, seconds=0.4, during=None):
         with patch.object(self.app, 'process_command', side_effect=process) as mocked:

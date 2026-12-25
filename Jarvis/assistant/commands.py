@@ -77,14 +77,12 @@ def start_timer(seconds, label=""):
     global timer_end_time
     global timer_label
 
-    if (
-        isinstance(seconds, bool)
-        or not isinstance(seconds, (int, float))
-        or not math.isfinite(seconds)
-        or seconds <= 0
-        or seconds > MAX_TIMER_SECONDS
-    ):
-
+    if isinstance(seconds, bool) or not isinstance(seconds, (int, float)):
+        return False
+    try:
+        if not math.isfinite(seconds) or seconds <= 0 or seconds > MAX_TIMER_SECONDS:
+            return False
+    except (OverflowError, ValueError):
         return False
 
     with timer_lock:
@@ -345,6 +343,17 @@ def _is_timer_question(text):
     )
 
 
+def _timer_value(raw, multiplier):
+    """Безопасно переводит число из команды таймера в секунды."""
+    try:
+        value = float(raw.replace(",", ".")) * multiplier
+    except (ValueError, OverflowError):
+        return None
+    if not math.isfinite(value) or value < 0 or value > MAX_TIMER_SECONDS:
+        return None
+    return int(value)
+
+
 def extract_timer_seconds(text):
 
     text = normalize_text(
@@ -369,59 +378,41 @@ def extract_timer_seconds(text):
     if "полминуты" in text:
         total_seconds += 30
 
+    # Число должно быть отдельным токеном: не вычленяем «5» из «-5»,
+    # «2.3» из «1.2.3» или «9999» из «1e9999». Unit может быть без пробела.
+    number = r"(?<![\w.,+-])(\d+(?:[.,]\d+)?)(?![\d.,])"
     hour_match = re.search(
-        r"(\d+(?:[.,]\d+)?)\s*(?:час|часа|часов)",
+        number + r"\s*(?:часа|часов|часу|час)\b",
         text
     )
 
     minute_match = re.search(
-        r"(\d+(?:[.,]\d+)?)\s*(?:минут|минута|минуты|мин)",
+        number + r"\s*(?:минуты|минуту|минут|минута|мин)\b",
         text
     )
 
     second_match = re.search(
-        r"(\d+(?:[.,]\d+)?)\s*(?:секунд|секунда|секунды|сек)",
+        number + r"\s*(?:секунды|секунду|секунд|секунда|сек)\b",
         text
     )
 
     if hour_match:
-
-        hours = float(
-            hour_match.group(1).replace(
-                ",",
-                "."
-            )
-        )
-
-        total_seconds += int(
-            hours * 3600
-        )
+        value = _timer_value(hour_match.group(1), 3600)
+        if value is None:
+            return None
+        total_seconds += value
 
     if minute_match:
-
-        minutes = float(
-            minute_match.group(1).replace(
-                ",",
-                "."
-            )
-        )
-
-        total_seconds += int(
-            minutes * 60
-        )
+        value = _timer_value(minute_match.group(1), 60)
+        if value is None:
+            return None
+        total_seconds += value
 
     if second_match:
-
-        seconds = float(
-            second_match.group(1).replace(
-                ",",
-                "."
-            )
-        )
-
-        total_seconds += int(
-            seconds
-        )
+        value = _timer_value(second_match.group(1), 1)
+        if value is None:
+            return None
+        total_seconds += value
 
     if not hour_match and re.search(r"\bна час\b", text):
 
@@ -441,10 +432,10 @@ def extract_timer_seconds(text):
     )
 
     if simple_number:
-
-        return int(
-            simple_number.group()
-        )
+        try:
+            return int(simple_number.group())
+        except (ValueError, OverflowError):
+            return None
 
     return None
 
@@ -2007,9 +1998,22 @@ def add_task_from_panel(task_text, day_iso, time_text=""):
 
 
 def list_day_tasks(offset=0):
-    """Задания на день (0 — сегодня, 1 — завтра, …) для окна."""
+    """Задания на день (0 — сегодня, 1 — завтра, …) для окна.
+
+    GUI показывает не более 30 дней вперёд. Некорректный или слишком большой
+    offset не должен ронять API или возвращать day/offset из разных дней.
+    """
     today = _today()
-    day = today + timedelta(days=max(0, int(offset or 0)))
+    try:
+        if isinstance(offset, bool):
+            raise ValueError("boolean is not a day offset")
+        if isinstance(offset, float) and not offset.is_integer():
+            raise ValueError("fractional day offset")
+        offset = max(0, min(30, int(offset or 0)))
+        day = today + timedelta(days=offset)
+    except (TypeError, ValueError, OverflowError):
+        offset = 0
+        day = today
 
     with FILE_LOCK:
 
@@ -2031,7 +2035,7 @@ def list_day_tasks(offset=0):
     return {
         "day": day.isoformat(),
         "label": day_label(day, today),
-        "offset": int(offset or 0),
+        "offset": offset,
         "active_today": active_today,
         "tasks": items,
     }

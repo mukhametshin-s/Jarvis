@@ -37,14 +37,26 @@ def active_on(tasks, day, today):
     return [task for task in tasks if is_active(task) and task_day(task, today) == day]
 
 
+def _local_naive(value):
+    """Приводит aware datetime к локальному naive, как хранятся задачи приложения."""
+    if value.tzinfo is None or value.utcoffset() is None:
+        return value.replace(tzinfo=None)
+    try:
+        return value.astimezone().replace(tzinfo=None)
+    except (OverflowError, ValueError):
+        # Крайняя дата с offset может не помещаться в локальную зону.
+        # Сохраняем wall time вместо ошибки в фоновом цикле напоминаний.
+        return value.replace(tzinfo=None)
+
+
 def reminder_of(task):
-    """datetime напоминания или None."""
+    """Локальный datetime напоминания или None."""
     raw = task.get("remind_at")
     if not raw:
         return None
     try:
-        return datetime.fromisoformat(str(raw))
-    except ValueError:
+        return _local_naive(datetime.fromisoformat(str(raw)))
+    except (ValueError, OverflowError):
         return None
 
 
@@ -89,6 +101,7 @@ def complete(task, now=None):
 
 def due_reminders(tasks, now):
     """Задания, у которых время напоминания уже наступило. Выполненные не напоминают."""
+    now = _local_naive(now)
     result = []
     for task in tasks:
         when = reminder_of(task)

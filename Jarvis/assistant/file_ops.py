@@ -73,7 +73,7 @@ def parse_selection(text):
     index = ordinal_index(match.group("pos"))
     if index is None:
         return None
-    verb = match.group("verb")
+    verb = match.group("verb").lower()
     if verb.startswith("удал"):
         action = "delete"
     elif verb.startswith("переимен"):

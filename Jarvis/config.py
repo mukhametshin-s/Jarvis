@@ -133,6 +133,19 @@ def backup_broken_file(path):
     return backup
 
 
+DEFAULT_ACTIVE_TIMEOUT = 15
+MIN_ACTIVE_TIMEOUT = 10
+MAX_ACTIVE_TIMEOUT = 15
+# Отдельное ожидание первой речи после слова активации. Оно не должно
+# сокращаться до общего таймаута фонового опроса микрофона.
+DEFAULT_WAKE_REPLY_TIMEOUT = 15
+MIN_WAKE_REPLY_TIMEOUT = 5
+MAX_WAKE_REPLY_TIMEOUT = 300
+DEFAULT_SPEECH_PAUSE_THRESHOLD = 1.0
+MIN_SPEECH_PAUSE_THRESHOLD = 0.2
+MAX_SPEECH_PAUSE_THRESHOLD = 3.0
+
+
 DEFAULT_SETTINGS = {
     "assistant_name": "Пятница",
     "language": "ru-RU",
@@ -141,7 +154,12 @@ DEFAULT_SETTINGS = {
     "listen_timeout": 30,
     # Сколько секунд после активации/последней команды ждать следующего запроса.
     # По истечении — спящий режим и ожидание слова активации снова.
-    "active_timeout": 15,
+    "active_timeout": DEFAULT_ACTIVE_TIMEOUT,
+    # Сколько ждать первую команду после «Пятница» или клика по сфере.
+    "wake_reply_timeout": DEFAULT_WAKE_REPLY_TIMEOUT,
+    # Тихая пауза, после которой фраза считается завершённой. Это не общий
+    # таймаут диалога: распознавание запускается сразу после этой паузы.
+    "speech_pause_threshold": DEFAULT_SPEECH_PAUSE_THRESHOLD,
     "speech_rate": 210,
     "voice_profile": "jarvis",
     "wake_word": "Пятница",
@@ -168,6 +186,66 @@ DEFAULT_SETTINGS = {
 }
 
 
+def _as_finite_number(value):
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    try:
+        value = float(value)
+    except (OverflowError, ValueError):
+        return None
+    return value if math.isfinite(value) else None
+
+
+def normalize_active_timeout(value):
+    """Возвращает безопасный таймаут диалога в диапазоне 10–15 секунд.
+
+    Старые настройки могли содержать 1 секунду или нечисловое значение. Такие
+    конфиги не должны приводить к мгновенному завершению ожидания команды.
+    """
+    value = _as_finite_number(value)
+    if value is None or value <= 0:
+        return DEFAULT_ACTIVE_TIMEOUT
+    value = max(MIN_ACTIVE_TIMEOUT, min(MAX_ACTIVE_TIMEOUT, value))
+    return int(value) if value.is_integer() else value
+
+
+def normalize_wake_reply_timeout(value):
+    """Возвращает время ожидания первой речи после активации.
+
+    Минимум 5 секунд не позволяет старому или повреждённому конфигу
+    вернуть мгновенный ответ «не расслышала».
+    """
+    value = _as_finite_number(value)
+    if value is None or value <= 0:
+        return DEFAULT_WAKE_REPLY_TIMEOUT
+    value = max(MIN_WAKE_REPLY_TIMEOUT, min(MAX_WAKE_REPLY_TIMEOUT, value))
+    return int(value) if value.is_integer() else value
+
+
+def normalize_speech_pause_threshold(value):
+    """Нормализует паузу VAD, не смешивая её с общим таймаутом прослушивания."""
+    value = _as_finite_number(value)
+    if value is None or value <= 0:
+        return DEFAULT_SPEECH_PAUSE_THRESHOLD
+    value = max(MIN_SPEECH_PAUSE_THRESHOLD, min(MAX_SPEECH_PAUSE_THRESHOLD, value))
+    return int(value) if value.is_integer() else value
+
+
+def _normalize_loaded_durations(settings):
+    """Защищает старые/ручные конфиги от отрицательных и бесконечных значений."""
+    settings["active_timeout"] = normalize_active_timeout(settings["active_timeout"])
+    settings["wake_reply_timeout"] = normalize_wake_reply_timeout(
+        settings["wake_reply_timeout"]
+    )
+    settings["speech_pause_threshold"] = normalize_speech_pause_threshold(
+        settings["speech_pause_threshold"]
+    )
+    for key in ("listen_timeout", "phrase_time_limit"):
+        value = _as_finite_number(settings[key])
+        if value is None or not 0 < value <= 300:
+            settings[key] = DEFAULT_SETTINGS[key]
+
+
 @locked
 def ensure_config():
     CONFIG_DIR.mkdir(
@@ -184,11 +262,7 @@ def _same_kind(value, default):
     if isinstance(default, bool):
         return isinstance(value, bool)
     if isinstance(default, (int, float)):
-        return (
-            isinstance(value, (int, float))
-            and not isinstance(value, bool)
-            and math.isfinite(value)
-        )
+        return _as_finite_number(value) is not None
     return isinstance(value, type(default))
 
 
@@ -239,6 +313,7 @@ def load_settings():
         elif not _same_kind(result[key], default):
             result[key] = default
 
+    _normalize_loaded_durations(result)
     return result
 
 
@@ -288,6 +363,26 @@ def _clean_int(value, low, high):
     return value
 
 
+def _clean_number(value, low, high, integer=False):
+    """Проверяет конечное число, в том числе пришедшее из HTML range/input."""
+    if isinstance(value, bool):
+        raise ValueError("ожидается число")
+    try:
+        if isinstance(value, str):
+            value = float(value.strip())
+        elif isinstance(value, (int, float)):
+            value = float(value)
+        else:
+            raise ValueError("ожидается число")
+    except (TypeError, ValueError, OverflowError):
+        raise ValueError("ожидается число") from None
+    if not math.isfinite(value) or (integer and not value.is_integer()):
+        raise ValueError("ожидается целое число" if integer else "ожидается конечное число")
+    if not low <= value <= high:
+        raise ValueError(f"допустимо от {low} до {high}")
+    return int(value) if integer or value.is_integer() else value
+
+
 def _clean_choice(value, choices):
     value = _clean_text(value, 32, allow_empty=False).lower()
     if value not in choices:
@@ -333,6 +428,15 @@ SETTINGS_VALIDATORS = {
     "ollama_model": lambda v: _clean_text(v, 200),
     "microphone_index": _clean_microphone,
     "speech_rate": lambda v: _clean_int(v, 50, 400),
+    "active_timeout": lambda v: _clean_number(v, MIN_ACTIVE_TIMEOUT, MAX_ACTIVE_TIMEOUT),
+    "wake_reply_timeout": lambda v: _clean_number(
+        v, MIN_WAKE_REPLY_TIMEOUT, MAX_WAKE_REPLY_TIMEOUT
+    ),
+    "listen_timeout": lambda v: _clean_number(v, 1, 300),
+    "phrase_time_limit": lambda v: _clean_number(v, 1, 300),
+    "speech_pause_threshold": lambda v: _clean_number(
+        v, MIN_SPEECH_PAUSE_THRESHOLD, MAX_SPEECH_PAUSE_THRESHOLD
+    ),
     "voice_profile": lambda v: _clean_choice(v, VOICE_PROFILES),
     "voice_responses": _clean_bool,
     "wake_word_listening": _clean_bool,

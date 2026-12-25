@@ -250,9 +250,11 @@ class AppResilience(AppTestCase):
     def test_active_timeout_is_read_on_every_wait(self):
         app = self.app
         with patch.object(app, 'load_settings', return_value={'active_timeout': 7}):
-            self.assertEqual(app.get_active_timeout(), 7)
+            self.assertEqual(app.get_active_timeout(), 10)
         with patch.object(app, 'load_settings', return_value={'active_timeout': 20}):
-            self.assertEqual(app.get_active_timeout(), 20)
+            self.assertEqual(app.get_active_timeout(), 15)
+        with patch.object(app, 'load_settings', return_value={'active_timeout': 12}):
+            self.assertEqual(app.get_active_timeout(), 12)
         with patch.object(app, 'load_settings', return_value={'active_timeout': 'abc'}):
             self.assertEqual(app.get_active_timeout(), app.DEFAULT_ACTIVE_TIMEOUT)
         self.assertFalse(hasattr(app, 'ACTIVE_TIMEOUT'))
@@ -260,21 +262,27 @@ class AppResilience(AppTestCase):
     def test_voice_session_passes_fresh_timeout_to_listen(self):
         app = self.app
         app.is_running = True
-        spoken = []
+        app.stop_dialog.clear()
+        calls = {'count': 0}
 
-        def speak(text, block=True):
-            spoken.append(text)
-            app.is_running = False      # «Возвращаюсь в режим ожидания» — завершаем сессию
+        def fake_listen(timeout=None):
+            calls['count'] += 1
+            if calls['count'] == 1:
+                return 'пятница'
+            app.is_running = False
+            return ''
 
-        with patch.object(app, 'get_active_timeout', return_value=3), \
+        with patch.object(app, 'get_wake_reply_timeout', return_value=12), \
+                patch.object(app, 'get_active_timeout', return_value=10), \
                 patch.object(app, 'wake_listening', return_value=True), \
-                patch.object(app, 'listen', side_effect=['пятница', '']) as listen, \
+                patch.object(app, 'listen', side_effect=fake_listen) as listen, \
+                patch.object(app, 'last_listen_status', return_value='aborted'), \
                 patch.object(app.time, 'sleep'), patch.object(app, 'wake_command', return_value=''), \
                 patch.object(app, 'activation_sound'), patch.object(app, 'update_ui_state'), \
-                patch.object(app, 'speak', side_effect=speak), patch.object(app, 'stop_speaking'), \
+                patch.object(app, 'speak'), patch.object(app, 'stop_speaking'), \
                 patch.object(app, 'beep'), patch.object(app, 'standby_sound'), patch.object(app, 'unrecognized_sound'):
             app._voice_session()
-        self.assertEqual(listen.call_args_list, [call(timeout=0.5), call(timeout=3)])
+        self.assertEqual(listen.call_args_list, [call(timeout=0.5), call(timeout=12)])
 
 
 class ReminderUi(AppTestCase):
@@ -311,7 +319,7 @@ class SaveApiSettings(AppTestCase):
 
     def test_unknown_keys_are_dropped(self):
         result, save = self.save({'ai_provider': 'gemini', 'evil': 'x', 'assistant_name': 'Hacker',
-                                  'active_timeout': 0, '__proto__': {}})
+                                  '__proto__': {}})
         self.assertTrue(result['success'])
         saved = save.call_args.args[0]
         self.assertEqual(saved['ai_provider'], 'gemini')

@@ -367,6 +367,31 @@ class DayTasks(Base):
         self.assertEqual(tomorrow["label"], "Завтра")
         self.assertEqual(tomorrow["day"], (datetime.now().date() + timedelta(1)).isoformat())
 
+    def test_day_offset_is_normalized(self):
+        today = commands.list_day_tasks(0)
+        negative = commands.list_day_tasks(-5)
+        self.assertEqual(negative["offset"], 0)
+        self.assertEqual(negative["day"], today["day"])
+        invalid = commands.list_day_tasks("not-a-number")
+        self.assertEqual(invalid["offset"], 0)
+        self.assertEqual(invalid["day"], today["day"])
+        for value in (True, 1.5, float("inf")):
+            with self.subTest(value=value):
+                normalized = commands.list_day_tasks(value)
+                self.assertEqual(normalized["offset"], 0)
+                self.assertEqual(normalized["day"], today["day"])
+        for value in (10 ** 1000, 1000):
+            with self.subTest(value=value):
+                self.assertEqual(commands.list_day_tasks(value)["offset"], 30)
+
+    def test_timezone_aware_reminder_does_not_break_due_check(self):
+        task = {"id": "aware", "text": "тест", "done": False,
+                "remind_at": "2026-01-01T10:00:00+03:00"}
+        when = day_tasks.reminder_of(task)
+        self.assertIsNone(when.tzinfo)
+        self.assertEqual(day_tasks.due_reminders([task], when), [task])
+        self.assertEqual(day_tasks.due_reminders([task], when - timedelta(seconds=1)), [])
+
     def test_legacy_tasks_without_day_are_today(self):
         (self.tasks_dir / "tasks.json").write_text(
             json.dumps([{"text": "старая", "created": "2026-01-01T10:00", "done": False}]), encoding="utf-8")

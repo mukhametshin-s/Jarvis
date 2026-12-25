@@ -96,7 +96,7 @@ jobs:
           if-no-files-found: error
 
   release:
-    needs: package
+    needs: [web, package]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions:

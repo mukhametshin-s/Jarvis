@@ -104,9 +104,18 @@ class CommandsAuditFixes(unittest.TestCase):
     def test_timer_bounds_and_compound_half_hour(self):
         self.assertFalse(commands.start_timer(commands.MAX_TIMER_SECONDS + 1))
         self.assertFalse(commands.start_timer(True))
+        self.assertFalse(commands.start_timer(10 ** 1000))
         self.assertEqual(commands.extract_timer_seconds('таймер на час и полчаса'), 5400)
         self.assertEqual(commands.extract_timer_seconds('таймер на полторы минуты'), 90)
         self.assertEqual(commands.extract_timer_seconds('таймер на полтора часа'), 5400)
+
+    def test_timer_rejects_malformed_or_unbounded_numbers(self):
+        for phrase in ('таймер на -5 минут', 'таймер на 1.2.3 минута',
+                       'таймер на 1e9999 минут', 'таймер на ' + '9' * 10000 + ' минут'):
+            with self.subTest(phrase=phrase[:60]):
+                self.assertIsNone(commands.extract_timer_seconds(phrase))
+        self.assertEqual(commands.extract_timer_seconds('таймер на 5минут'), 300)
+        self.assertIsNone(commands.extract_timer_seconds('9' * 10000))
 
     def test_direct_power_commands_reject_hypothetical_sentences(self):
         self.assertIsNone(commands.handle_command('если я скажу выключи компьютер, не делай'))

@@ -497,6 +497,14 @@
             opacity: 0.9;
         }
 
+        .form-hint {
+            color: #8298b5;
+            font-size: 10px;
+            line-height: 1.35;
+            letter-spacing: 0;
+            text-transform: none;
+        }
+
         .form-input, .form-select {
             width: 100%;
             height: 32px;
@@ -708,123 +716,186 @@
         /* ===== Кнопка и окно «Задания» ===== */
         .tasks-btn {
             position: relative;
-            background: transparent;
-            border: 1px solid rgba(178, 107, 255, 0.55);
-            color: #c79bff;
-            width: 32px;
+            width: 34px;
             height: 30px;
-            border-radius: 4px;
-            cursor: pointer;
-            display: flex;
+            display: inline-flex;
             align-items: center;
             justify-content: center;
-            font-size: 15px;
-            transition: all 0.2s;
+            border: 1px solid rgba(178, 107, 255, 0.55);
+            border-radius: 9px;
+            background: linear-gradient(145deg, rgba(178, 107, 255, 0.22), rgba(0, 240, 255, 0.06));
+            color: #ddc5ff;
+            cursor: pointer;
             -webkit-app-region: no-drag;
-        }
-        .tasks-btn svg {
-            width: 18px;
-            height: 18px;
-            flex: 0 0 auto;
+            box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12), 0 3px 10px rgba(0, 0, 0, 0.25);
+            transition: transform 0.18s ease, border-color 0.18s ease, box-shadow 0.18s ease, color 0.18s ease;
         }
         .tasks-btn:hover {
-            background: rgba(178, 107, 255, 0.25);
-            box-shadow: 0 0 10px rgba(178, 107, 255, 0.6);
+            transform: translateY(-1px);
+            border-color: #c79bff;
+            color: #fff;
+            box-shadow: 0 0 16px rgba(178, 107, 255, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.18);
         }
+        .tasks-btn:active { transform: translateY(1px) scale(0.97); }
+        .tasks-btn svg { width: 18px; height: 18px; flex: 0 0 auto; }
         .tasks-btn.bump { animation: tasksBump 0.45s ease; }
         @keyframes tasksBump {
-            0% { transform: scale(1); }
-            40% { transform: scale(1.25); }
-            100% { transform: scale(1); }
+            0%, 100% { transform: scale(1); }
+            40% { transform: scale(1.16) rotate(-4deg); }
         }
         .tasks-badge {
             position: absolute;
-            top: -6px;
-            right: -6px;
-            min-width: 16px;
-            height: 16px;
-            padding: 0 4px;
-            border-radius: 8px;
-            background: #b26bff;
+            top: -7px;
+            right: -7px;
+            min-width: 18px;
+            height: 18px;
+            padding: 0 5px;
+            border: 2px solid #071321;
+            border-radius: 10px;
+            background: linear-gradient(135deg, #c79bff, #8f5cff);
             color: #fff;
             font-size: 10px;
-            line-height: 16px;
+            font-weight: 700;
+            line-height: 14px;
             text-align: center;
             display: none;
+            box-shadow: 0 2px 8px rgba(143, 92, 255, 0.45);
         }
         .tasks-badge.show { display: block; }
-        .tasks-nav {
-            display: flex;
+
+        .tasks-modal {
             align-items: center;
-            gap: 6px;
-            margin-bottom: 10px;
+            justify-content: center;
+            padding: 22px;
+            background: rgba(1, 7, 15, 0.78);
+            backdrop-filter: blur(18px);
         }
-        .tasks-nav button, .tasks-tab {
-            background: transparent;
-            border: 1px solid rgba(178, 107, 255, 0.4);
-            color: #d7b8ff;
-            border-radius: 4px;
-            padding: 4px 10px;
-            cursor: pointer;
-            font-size: 12px;
-        }
-        .tasks-nav button:disabled { opacity: 0.35; cursor: default; }
-        .tasks-tab.active { background: rgba(178, 107, 255, 0.28); color: #fff; }
-        .tasks-day-label {
-            flex: 1;
-            text-align: center;
-            color: #e6d6ff;
-            font-size: 13px;
-        }
-        .task-list {
-            max-height: 300px;
+        .tasks-panel {
+            width: min(720px, 100%);
+            max-height: min(760px, calc(100vh - 44px));
             overflow-y: auto;
+            padding: 22px;
+            border: 1px solid rgba(178, 107, 255, 0.38);
+            border-radius: 20px;
+            background: linear-gradient(145deg, rgba(18, 24, 48, 0.98), rgba(5, 14, 28, 0.98));
+            box-shadow: 0 24px 80px rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.08), 0 0 35px rgba(178, 107, 255, 0.12);
+            animation: tasksPanelIn 0.24s ease-out;
+        }
+        @keyframes tasksPanelIn {
+            from { opacity: 0; transform: translateY(12px) scale(0.98); }
+            to { opacity: 1; transform: translateY(0) scale(1); }
+        }
+        .tasks-header { align-items: flex-start; margin-bottom: 18px; padding-bottom: 16px; }
+        .tasks-header .modal-title { display: block; font-size: 20px; letter-spacing: 0.2px; }
+        .tasks-subtitle { display: block; margin-top: 5px; color: #8fa8c4; font-size: 12px; letter-spacing: 0; }
+        .tasks-day-picker {
+            display: grid;
+            grid-template-columns: 40px 1fr 40px;
+            align-items: center;
+            gap: 12px;
+            padding: 12px 14px;
+            border: 1px solid rgba(0, 240, 255, 0.16);
+            border-radius: 14px;
+            background: rgba(0, 240, 255, 0.045);
+        }
+        .tasks-arrow, .tasks-tab, .tasks-add-button {
+            border: 1px solid rgba(178, 107, 255, 0.32);
+            color: #d7b8ff;
+            cursor: pointer;
+            transition: background 0.18s ease, border-color 0.18s ease, color 0.18s ease, transform 0.18s ease;
+        }
+        .tasks-arrow {
+            width: 40px;
+            height: 40px;
+            border-radius: 12px;
+            background: rgba(178, 107, 255, 0.08);
+            font-size: 26px;
+            line-height: 1;
+        }
+        .tasks-arrow:hover:not(:disabled), .tasks-tab:hover, .tasks-add-button:hover {
+            border-color: #c79bff;
+            background: rgba(178, 107, 255, 0.2);
+            color: #fff;
+            transform: translateY(-1px);
+        }
+        .tasks-arrow:disabled { opacity: 0.25; cursor: default; }
+        .tasks-day-current { text-align: center; }
+        .tasks-day-label { display: block; color: #f4efff; font-size: 16px; font-weight: 600; }
+        .tasks-day-caption { display: block; margin-top: 3px; color: #8298b5; font-size: 10px; letter-spacing: 1.2px; text-transform: uppercase; }
+        .tasks-tabs { display: flex; gap: 8px; margin: 14px 0 16px; }
+        .tasks-tab { flex: 1; padding: 9px 14px; border-radius: 10px; background: transparent; font-size: 13px; }
+        .tasks-tab.active { border-color: rgba(0, 240, 255, 0.55); background: rgba(0, 240, 255, 0.12); color: #8fffff; box-shadow: inset 0 0 18px rgba(0, 240, 255, 0.06); }
+        .task-list {
             display: flex;
             flex-direction: column;
-            gap: 6px;
-            margin-bottom: 10px;
+            gap: 9px;
+            max-height: 300px;
+            min-height: 90px;
+            overflow-y: auto;
+            padding: 2px;
+            margin-bottom: 18px;
+            scrollbar-width: thin;
+            scrollbar-color: rgba(178, 107, 255, 0.45) transparent;
         }
         .task-row {
             display: flex;
             align-items: center;
-            gap: 8px;
-            padding: 6px 8px;
-            border: 1px solid rgba(178, 107, 255, 0.25);
-            border-radius: 4px;
-            background: rgba(178, 107, 255, 0.06);
+            gap: 12px;
+            min-height: 52px;
+            padding: 12px 14px;
+            border: 1px solid rgba(178, 107, 255, 0.2);
+            border-radius: 13px;
+            background: rgba(255, 255, 255, 0.035);
             color: #eee2ff;
-            font-size: 13px;
-            transition: opacity 0.35s, transform 0.35s;
+            font-size: 14px;
+            line-height: 1.4;
             cursor: pointer;
+            transition: opacity 0.25s ease, transform 0.25s ease, border-color 0.18s ease, background 0.18s ease, box-shadow 0.18s ease;
         }
-        .task-row.done { opacity: 0; transform: translateX(20px); }
-        .task-check { accent-color: #b26bff; width: 16px; height: 16px; cursor: pointer; }
-        .task-text { flex: 1; word-break: break-word; }
-        .task-time { color: #c79bff; font-size: 11px; white-space: nowrap; }
-        .task-empty { color: #8c7aa8; font-size: 12px; padding: 10px 0; text-align: center; }
-        .tasks-add {
-            display: flex;
-            gap: 6px;
-            flex-wrap: wrap;
-        }
-        .tasks-add input {
-            background: rgba(2, 6, 12, 0.6);
-            border: 1px solid rgba(178, 107, 255, 0.4);
-            color: #eee2ff;
-            border-radius: 4px;
-            padding: 5px 8px;
-            font-size: 13px;
-        }
-        .tasks-add input[type=text] { flex: 1; min-width: 160px; }
-        .tasks-add button {
-            background: rgba(178, 107, 255, 0.2);
-            border: 1px solid #b26bff;
-            color: #fff;
-            border-radius: 4px;
-            padding: 5px 12px;
+        .task-row:hover { border-color: rgba(178, 107, 255, 0.55); background: rgba(178, 107, 255, 0.09); transform: translateX(2px); box-shadow: 0 5px 16px rgba(0, 0, 0, 0.18); }
+        .task-row.done { opacity: 0; transform: translateX(24px) scale(0.98); pointer-events: none; }
+        .task-check {
+            appearance: none;
+            flex: 0 0 auto;
+            width: 20px;
+            height: 20px;
+            margin: 0;
+            border: 1.5px solid #8f78b5;
+            border-radius: 6px;
+            background: rgba(0, 0, 0, 0.18);
             cursor: pointer;
+            transition: background 0.18s ease, border-color 0.18s ease, box-shadow 0.18s ease;
         }
-        .tasks-status { color: #c79bff; font-size: 12px; min-height: 16px; margin-top: 6px; }
+        .task-check:checked { border-color: #c79bff; background: #9b6cff; box-shadow: 0 0 12px rgba(178, 107, 255, 0.35); }
+        .task-check:checked::after { content: '✓'; display: block; color: #fff; font-size: 14px; line-height: 17px; text-align: center; }
+        .task-text { flex: 1; min-width: 0; overflow-wrap: anywhere; user-select: text; }
+        .task-time { flex: 0 0 auto; padding: 4px 8px; border-radius: 7px; background: rgba(0, 240, 255, 0.08); color: #8fffff; font-size: 12px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+        .task-empty { display: grid; place-items: center; min-height: 90px; padding: 20px; border: 1px dashed rgba(178, 107, 255, 0.25); border-radius: 13px; color: #9b8bb5; font-size: 13px; text-align: center; }
+        .task-empty::before { content: '✓'; display: block; margin-bottom: 8px; color: #c79bff; font-size: 25px; }
+        .tasks-add { display: grid; grid-template-columns: minmax(0, 1fr) 145px auto; align-items: end; gap: 10px; padding-top: 16px; border-top: 1px solid rgba(178, 107, 255, 0.16); }
+        .tasks-add-field { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+        .tasks-add-field > span { color: #a9b9d0; font-size: 11px; letter-spacing: 0.4px; }
+        .tasks-add input { width: 100%; min-height: 40px; padding: 9px 11px; border: 1px solid rgba(178, 107, 255, 0.32); border-radius: 10px; outline: none; background: rgba(2, 6, 12, 0.55); color: #f4efff; font-size: 13px; transition: border-color 0.18s ease, box-shadow 0.18s ease; }
+        .tasks-add input:focus { border-color: #c79bff; box-shadow: 0 0 0 3px rgba(178, 107, 255, 0.12); }
+        .tasks-add input::placeholder { color: #71819b; }
+        .tasks-add-button { min-height: 40px; padding: 9px 17px; border-radius: 10px; background: linear-gradient(135deg, #a56cff, #7750d8); color: #fff; font-weight: 600; white-space: nowrap; }
+        .tasks-add-button:disabled { opacity: 0.5; cursor: wait; transform: none; }
+        .tasks-status { min-height: 18px; margin-top: 10px; color: #c79bff; font-size: 12px; }
+        .tasks-status.error { color: #ff8ca3; }
+        .tasks-status.success { color: #75ffc1; }
+        @media (max-width: 560px) {
+            .tasks-modal { padding: 10px; }
+            .tasks-panel { padding: 16px; border-radius: 15px; }
+            .tasks-add { grid-template-columns: 1fr 1fr; }
+            .tasks-add-text { grid-column: 1 / -1; }
+            .tasks-add-button { grid-column: 1 / -1; }
+            .task-list { max-height: 260px; }
+        }
+        @media (prefers-reduced-motion: reduce) {
+            .tasks-panel, .tasks-btn.bump { animation: none; }
+            .tasks-btn, .tasks-arrow, .tasks-tab, .tasks-add-button, .task-row { transition: none; }
+            .task-row:hover, .tasks-arrow:hover:not(:disabled), .tasks-tab:hover, .tasks-add-button:hover { transform: none; }
+        }
 
     </style>
 </head>
@@ -977,7 +1048,30 @@
         </div>
         <div class="form-group">
             <label class="form-label">Скорость речи (слов/мин): <span id="cfgSpeechRateVal">210</span></label>
-            <input type="range" id="cfgSpeechRate" min="120" max="260" step="5" value="210" oninput="document.getElementById('cfgSpeechRateVal').textContent = this.value" style="width:100%;">
+            <input type="range" id="cfgSpeechRate" min="50" max="400" step="5" value="210" oninput="document.getElementById('cfgSpeechRateVal').textContent = this.value" style="width:100%;">
+        </div>
+        <div class="form-group">
+            <label class="form-label" for="cfgActiveTimeout">Ожидание следующей команды в сессии: <span id="cfgActiveTimeoutVal">15</span> с</label>
+            <input type="range" id="cfgActiveTimeout" min="10" max="15" step="any" value="15" oninput="document.getElementById('cfgActiveTimeoutVal').textContent = this.value" style="width:100%;">
+            <small class="form-hint">Применяется после первой команды и между последующими запросами.</small>
+        </div>
+        <div class="form-group">
+            <label class="form-label" for="cfgWakeReplyTimeout">Первая речь после «Пятница»: <span id="cfgWakeReplyTimeoutVal">15</span> с</label>
+            <input type="range" id="cfgWakeReplyTimeout" min="5" max="300" step="any" value="15" oninput="document.getElementById('cfgWakeReplyTimeoutVal').textContent = this.value" style="width:100%;">
+            <small class="form-hint">Отдельное время ожидания после wake word или клика; не сокращается до 1 секунды.</small>
+        </div>
+        <div class="form-group">
+            <label class="form-label" for="cfgListenTimeout">Ожидание микрофона в фоне: <span id="cfgListenTimeoutVal">30</span> с</label>
+            <input type="range" id="cfgListenTimeout" min="1" max="300" step="any" value="30" oninput="document.getElementById('cfgListenTimeoutVal').textContent = this.value" style="width:100%;">
+        </div>
+        <div class="form-group">
+            <label class="form-label" for="cfgPhraseTimeLimit">Максимальная длительность фразы: <span id="cfgPhraseTimeLimitVal">15</span> с</label>
+            <input type="range" id="cfgPhraseTimeLimit" min="1" max="300" step="any" value="15" oninput="document.getElementById('cfgPhraseTimeLimitVal').textContent = this.value" style="width:100%;">
+        </div>
+        <div class="form-group">
+            <label class="form-label" for="cfgSpeechPause">Тихая пауза до конца фразы: <span id="cfgSpeechPauseVal">1.0</span> с</label>
+            <input type="range" id="cfgSpeechPause" min="0.2" max="3" step="any" value="1" oninput="document.getElementById('cfgSpeechPauseVal').textContent = this.value" style="width:100%;">
+            <small class="form-hint">Распознавание начинается сразу после этой паузы, без ожидания таймаута диалога.</small>
         </div>
         <div class="form-group" style="display:flex;align-items:center;gap:8px;">
             <input type="checkbox" id="cfgVoiceResponses" checked>
@@ -1006,25 +1100,41 @@
     <!-- ========================================================= -->
     <!-- ОКНО «ЗАДАНИЯ» (по дням, с галочками и напоминаниями)     -->
     <!-- ========================================================= -->
-    <div class="modal-overlay" id="tasksModal">
-        <div class="modal-header">
-            <span class="modal-title">✔ ЗАДАНИЯ</span>
-            <button class="win-btn close" onclick="closeTasksModal()" title="Закрыть (Esc)" aria-label="Закрыть задания">✕</button>
+    <div class="modal-overlay tasks-modal" id="tasksModal" role="dialog" aria-modal="true" aria-labelledby="tasksTitle">
+        <div class="tasks-panel">
+            <div class="modal-header tasks-header">
+                <div>
+                    <span class="modal-title" id="tasksTitle">Задания</span>
+                    <span class="tasks-subtitle">Планируй день спокойно</span>
+                </div>
+                <button class="win-btn close" onclick="closeTasksModal()" title="Закрыть (Esc)" aria-label="Закрыть задания">✕</button>
+            </div>
+            <div class="tasks-day-picker" aria-label="Выбор дня">
+                <button class="tasks-arrow" id="tasksPrev" onclick="setTasksOffset(tasksOffset - 1)" aria-label="Предыдущий день">‹</button>
+                <div class="tasks-day-current">
+                    <span class="tasks-day-label" id="tasksDayLabel">Загрузка…</span>
+                    <span class="tasks-day-caption">выбранный день</span>
+                </div>
+                <button class="tasks-arrow" id="tasksNext" onclick="setTasksOffset(tasksOffset + 1)" aria-label="Следующий день">›</button>
+            </div>
+            <div class="tasks-tabs" role="tablist" aria-label="Быстрый выбор дня">
+                <button class="tasks-tab active" id="tasksTabToday" role="tab" onclick="setTasksOffset(0)">Сегодня</button>
+                <button class="tasks-tab" id="tasksTabTomorrow" role="tab" onclick="setTasksOffset(1)">Завтра</button>
+            </div>
+            <div class="task-list" id="tasksList" aria-live="polite"></div>
+            <div class="tasks-add">
+                <label class="tasks-add-field tasks-add-text">
+                    <span>Новое задание</span>
+                    <input type="text" id="taskNewText" placeholder="Что нужно сделать?" maxlength="300" onkeydown="if(event.key==='Enter')addDayTask()">
+                </label>
+                <label class="tasks-add-field tasks-add-time">
+                    <span>Напоминание</span>
+                    <input type="time" id="taskNewTime" title="Необязательное время напоминания">
+                </label>
+                <button class="tasks-add-button" id="taskAddBtn" onclick="addDayTask()">Добавить</button>
+            </div>
+            <div class="tasks-status" id="tasksStatus" role="status"></div>
         </div>
-        <div class="tasks-nav">
-            <button class="tasks-tab active" id="tasksTabToday" onclick="setTasksOffset(0)">Сегодня</button>
-            <button class="tasks-tab" id="tasksTabTomorrow" onclick="setTasksOffset(1)">Завтра</button>
-            <button id="tasksPrev" onclick="setTasksOffset(tasksOffset - 1)" aria-label="Предыдущий день">◀</button>
-            <span class="tasks-day-label" id="tasksDayLabel"></span>
-            <button id="tasksNext" onclick="setTasksOffset(tasksOffset + 1)" aria-label="Следующий день">▶</button>
-        </div>
-        <div class="task-list" id="tasksList"></div>
-        <div class="tasks-add">
-            <input type="text" id="taskNewText" placeholder="Новое задание" maxlength="300" onkeydown="if(event.key==='Enter')addDayTask()">
-            <input type="time" id="taskNewTime" title="Напомнить в (необязательно)">
-            <button onclick="addDayTask()">Добавить</button>
-        </div>
-        <div class="tasks-status" id="tasksStatus"></div>
     </div>
 
     <script>
@@ -1497,6 +1607,9 @@
         const tasksModal = document.getElementById('tasksModal');
         let tasksOffset = 0;
         let tasksDay = '';
+        let tasksRequestSerial = 0;
+        let tasksBadgeSerial = 0;
+        let tasksLoading = false;
 
         function taskApi() {
             return window.pywebview && window.pywebview.api && window.pywebview.api.get_day_tasks ? window.pywebview.api : null;
@@ -1505,56 +1618,84 @@
         function setTasksBadge(count) {
             const badge = document.getElementById('tasksBadge');
             const btn = document.getElementById('tasksBtn');
-            const old = parseInt(badge.dataset.count || '0', 10);
-            badge.dataset.count = String(count);
-            badge.textContent = count > 99 ? '99+' : String(count);
-            badge.classList.toggle('show', count > 0);
-            btn.title = count > 0 ? 'Задания: активных сегодня ' + count : 'Задания';
-            if (count > old) {
+            const numeric = Number(count);
+            const safeCount = Number.isFinite(numeric) ? Math.max(0, Math.floor(numeric)) : 0;
+            const oldNumeric = Number(badge.dataset.count || '0');
+            const old = Number.isFinite(oldNumeric) ? oldNumeric : 0;
+            badge.dataset.count = String(safeCount);
+            badge.textContent = safeCount > 99 ? '99+' : String(safeCount);
+            badge.classList.toggle('show', safeCount > 0);
+            btn.title = safeCount > 0 ? 'Задания: активных сегодня ' + safeCount : 'Задания';
+            if (safeCount > old) {
                 btn.classList.remove('bump');
                 void btn.offsetWidth;
                 btn.classList.add('bump');
             }
         }
 
+        function setTasksStatus(message = '', kind = '') {
+            const status = document.getElementById('tasksStatus');
+            status.textContent = message || '';
+            status.className = 'tasks-status' + (kind ? ' ' + kind : '');
+        }
+
         function playTaskSound() {
             try {
-                const ctx = new (window.AudioContext || window.webkitAudioContext)();
+                const AudioContext = window.AudioContext || window.webkitAudioContext;
+                if (!AudioContext) return;
+                const ctx = new AudioContext();
                 const osc = ctx.createOscillator();
                 const gain = ctx.createGain();
                 osc.type = 'sine';
                 osc.frequency.value = 880;
                 gain.gain.value = 0.05;
-                osc.connect(gain); gain.connect(ctx.destination);
-                osc.start(); osc.stop(ctx.currentTime + 0.12);
+                osc.connect(gain);
+                gain.connect(ctx.destination);
+                osc.onended = () => ctx.close();
+                osc.start();
+                osc.stop(ctx.currentTime + 0.12);
             } catch (e) { /* звук необязателен */ }
         }
 
-        function renderTasks(data) {
-            tasksDay = data.day || '';
-            document.getElementById('tasksDayLabel').textContent = data.label || '';
+        function renderTasks(data, offset = tasksOffset) {
+            // Ответ может прийти после переключения дня: не рисуем его в другом дне.
+            if (offset !== tasksOffset) return;
+            data = data || {};
+            tasksDay = typeof data.day === 'string' ? data.day : '';
+            document.getElementById('tasksDayLabel').textContent = data.label || 'День недоступен';
             document.getElementById('tasksPrev').disabled = tasksOffset <= 0;
-            document.getElementById('tasksTabToday').classList.toggle('active', tasksOffset === 0);
-            document.getElementById('tasksTabTomorrow').classList.toggle('active', tasksOffset === 1);
+            document.getElementById('tasksNext').disabled = tasksOffset >= 30;
+            const todayTab = document.getElementById('tasksTabToday');
+            const tomorrowTab = document.getElementById('tasksTabTomorrow');
+            todayTab.classList.toggle('active', tasksOffset === 0);
+            tomorrowTab.classList.toggle('active', tasksOffset === 1);
+            todayTab.setAttribute('aria-selected', tasksOffset === 0 ? 'true' : 'false');
+            tomorrowTab.setAttribute('aria-selected', tasksOffset === 1 ? 'true' : 'false');
+
             const list = document.getElementById('tasksList');
-            list.innerHTML = '';
-            if (!data.tasks || !data.tasks.length) {
+            list.replaceChildren();
+            const tasks = (Array.isArray(data.tasks) ? data.tasks : []).filter(
+                task => task && task.id !== undefined && task.id !== null
+            );
+            if (!tasks.length) {
                 const empty = document.createElement('div');
                 empty.className = 'task-empty';
-                empty.textContent = 'Заданий на этот день нет.';
+                empty.textContent = 'Заданий на этот день нет. Добавьте первое ниже.';
                 list.appendChild(empty);
                 return;
             }
-            data.tasks.forEach(task => {
+            tasks.forEach(task => {
+                if (!task || task.id === undefined || task.id === null) return;
                 const row = document.createElement('label');
                 row.className = 'task-row';
                 const check = document.createElement('input');
                 check.type = 'checkbox';
                 check.className = 'task-check';
-                check.onchange = () => completeDayTask(task.id, row, check);
+                check.setAttribute('aria-label', 'Отметить выполненным: ' + (task.text || 'задание'));
+                check.onchange = () => completeDayTask(task.id, row, check, offset);
                 const text = document.createElement('span');
                 text.className = 'task-text';
-                text.textContent = task.text;
+                text.textContent = task.text || '';
                 row.appendChild(check);
                 row.appendChild(text);
                 if (task.time) {
@@ -1567,29 +1708,56 @@
             });
         }
 
-        function loadDayTasks() {
+        function loadDayTasks(statusMessage = '', statusKind = '') {
             const api = taskApi();
-            if (!api) return;
-            api.get_day_tasks(tasksOffset).then(data => {
-                renderTasks(data);
-                setTasksBadge(data.active_today || 0);
-            }).catch(() => {});
+            if (!api) {
+                setTasksStatus('Интерфейс ещё загружается.', 'error');
+                return Promise.resolve();
+            }
+            const request = ++tasksRequestSerial;
+            const offset = tasksOffset;
+            const addButton = document.getElementById('taskAddBtn');
+            tasksLoading = true;
+            tasksDay = '';
+            document.getElementById('tasksDayLabel').textContent = 'Загрузка…';
+            addButton.disabled = true;
+            setTasksStatus('Загрузка заданий…');
+            return Promise.resolve().then(() => api.get_day_tasks(offset)).then(data => {
+                if (request !== tasksRequestSerial || offset !== tasksOffset) return;
+                renderTasks(data, offset);
+                setTasksBadge(data && data.active_today || 0);
+                setTasksStatus(statusMessage, statusKind);
+            }).catch(() => {
+                if (request === tasksRequestSerial && offset === tasksOffset) {
+                    setTasksStatus('Не удалось загрузить задания. Попробуйте ещё раз.', 'error');
+                }
+            }).finally(() => {
+                if (request === tasksRequestSerial && offset === tasksOffset) {
+                    tasksLoading = false;
+                    addButton.disabled = !tasksDay;
+                }
+            });
         }
 
         function refreshTasksBadge() {
             const api = taskApi();
-            if (!api) return;
-            if (tasksModal.style.display === 'flex') { loadDayTasks(); return; }
-            api.get_day_tasks(0).then(data => setTasksBadge(data.active_today || 0)).catch(() => {});
+            if (!api || tasksModal.style.display === 'flex') return;
+            const request = ++tasksBadgeSerial;
+            Promise.resolve().then(() => api.get_day_tasks(0)).then(data => {
+                if (request === tasksBadgeSerial) setTasksBadge(data && data.active_today || 0);
+            }).catch(() => {});
         }
 
         function setTasksOffset(value) {
-            tasksOffset = Math.max(0, Math.min(30, value));
+            const numeric = Number(value);
+            if (!Number.isFinite(numeric)) return;
+            tasksOffset = Math.max(0, Math.min(30, Math.trunc(numeric)));
             loadDayTasks();
         }
 
         function openTasksModal() {
             if (closeModalTimer) { clearTimeout(closeModalTimer); closeModalTimer = null; }
+            tasksBadgeSerial += 1;
             tasksModal.style.display = 'flex';
             loadDayTasks();
             document.getElementById('taskNewText').focus();
@@ -1597,41 +1765,83 @@
 
         function closeTasksModal() {
             tasksModal.style.display = 'none';
+            tasksRequestSerial += 1;
+            tasksDay = '';
+            tasksLoading = false;
+            document.getElementById('taskAddBtn').disabled = false;
         }
 
-        function completeDayTask(id, row, check) {
-            check.disabled = true;
+        function completeDayTask(id, row, check, offset = tasksOffset) {
+            if (check.disabled) return;
             const api = taskApi();
-            if (!api) return;
-            api.toggle_day_task(id).then(result => {
+            if (!api) {
+                setTasksStatus('Интерфейс ещё загружается.', 'error');
+                return;
+            }
+            const day = tasksDay;
+            const request = tasksRequestSerial;
+            const checks = Array.from(document.querySelectorAll('#tasksList .task-check'));
+            checks.forEach(item => { item.disabled = true; });
+            const isCurrent = () => request === tasksRequestSerial &&
+                offset === tasksOffset && day === tasksDay && tasksModal.style.display === 'flex';
+            Promise.resolve().then(() => api.toggle_day_task(id)).then(result => {
+                if (!isCurrent()) return;
                 if (result && result.ok) {
                     playTaskSound();
                     row.classList.add('done');
-                    setTimeout(loadDayTasks, 380);
+                    const message = result.message || 'Задание выполнено.';
+                    setTasksStatus(message, 'success');
+                    setTimeout(() => {
+                        if (isCurrent()) loadDayTasks(message, 'success');
+                    }, 260);
                 } else {
-                    check.disabled = false;
+                    checks.forEach(item => { item.disabled = false; });
                     check.checked = false;
-                    document.getElementById('tasksStatus').textContent = (result && result.message) || '';
+                    setTasksStatus((result && result.message) || 'Не удалось отметить задание.', 'error');
                 }
-            }).catch(() => { check.disabled = false; check.checked = false; });
+            }).catch(() => {
+                if (!isCurrent()) return;
+                checks.forEach(item => { item.disabled = false; });
+                check.checked = false;
+                setTasksStatus('Не удалось отметить задание.', 'error');
+            });
         }
 
         function addDayTask() {
+            if (tasksLoading) return;
             const input = document.getElementById('taskNewText');
             const timeInput = document.getElementById('taskNewTime');
-            const status = document.getElementById('tasksStatus');
             const api = taskApi();
             const text = input.value.trim();
-            if (!text) { status.textContent = 'Напишите текст задания.'; return; }
-            if (!api) return;
-            api.add_day_task(text, tasksDay, timeInput.value || '').then(result => {
-                status.textContent = result.message || '';
-                if (result.ok) {
+            if (!text) { setTasksStatus('Напишите текст задания.', 'error'); input.focus(); return; }
+            if (!api) { setTasksStatus('Интерфейс ещё загружается.', 'error'); return; }
+            if (!tasksDay) { setTasksStatus('Дождитесь загрузки дня.', 'error'); return; }
+            const offset = tasksOffset;
+            const day = tasksDay;
+            const request = tasksRequestSerial;
+            const button = document.getElementById('taskAddBtn');
+            button.disabled = true;
+            setTasksStatus('Добавление…');
+            Promise.resolve().then(() => api.add_day_task(text, day, timeInput.value || '')).then(result => {
+                if (request !== tasksRequestSerial || offset !== tasksOffset || day !== tasksDay) return;
+                if (result && result.ok) {
                     input.value = '';
                     timeInput.value = '';
-                    loadDayTasks();
+                    const message = result.message || 'Задание добавлено.';
+                    setTasksStatus(message, 'success');
+                    loadDayTasks(message, 'success');
+                } else {
+                    setTasksStatus((result && result.message) || 'Не удалось добавить задание.', 'error');
                 }
-            }).catch(() => { status.textContent = 'Не удалось добавить задание.'; });
+            }).catch(() => {
+                if (request === tasksRequestSerial && offset === tasksOffset && day === tasksDay) {
+                    setTasksStatus('Не удалось добавить задание.', 'error');
+                }
+            }).finally(() => {
+                if (request === tasksRequestSerial && offset === tasksOffset && day === tasksDay) {
+                    button.disabled = false;
+                }
+            });
         }
 
         setInterval(refreshTasksBadge, 5000);
@@ -1682,6 +1892,21 @@
                         const rate = data.speech_rate || 210;
                         document.getElementById('cfgSpeechRate').value = rate;
                         document.getElementById('cfgSpeechRateVal').textContent = rate;
+                        const activeTimeout = data.active_timeout || 15;
+                        document.getElementById('cfgActiveTimeout').value = activeTimeout;
+                        document.getElementById('cfgActiveTimeoutVal').textContent = activeTimeout;
+                        const wakeReplyTimeout = data.wake_reply_timeout || 15;
+                        document.getElementById('cfgWakeReplyTimeout').value = wakeReplyTimeout;
+                        document.getElementById('cfgWakeReplyTimeoutVal').textContent = wakeReplyTimeout;
+                        const listenTimeout = data.listen_timeout || 30;
+                        document.getElementById('cfgListenTimeout').value = listenTimeout;
+                        document.getElementById('cfgListenTimeoutVal').textContent = listenTimeout;
+                        const phraseLimit = data.phrase_time_limit || 15;
+                        document.getElementById('cfgPhraseTimeLimit').value = phraseLimit;
+                        document.getElementById('cfgPhraseTimeLimitVal').textContent = phraseLimit;
+                        const speechPause = data.speech_pause_threshold || 1;
+                        document.getElementById('cfgSpeechPause').value = speechPause;
+                        document.getElementById('cfgSpeechPauseVal').textContent = String(speechPause);
                         document.getElementById('cfgVoiceResponses').checked = data.voice_responses !== false;
                         document.getElementById('cfgWakeListening').checked = data.wake_word_listening === true;
                         cfgStatus.style.color = '#38ffff';
@@ -1739,6 +1964,11 @@
                 wake_word: wakeWord,
                 voice_profile: document.getElementById('cfgVoiceProfile').value,
                 speech_rate: parseInt(document.getElementById('cfgSpeechRate').value, 10),
+                active_timeout: parseFloat(document.getElementById('cfgActiveTimeout').value),
+                wake_reply_timeout: parseFloat(document.getElementById('cfgWakeReplyTimeout').value),
+                listen_timeout: parseFloat(document.getElementById('cfgListenTimeout').value),
+                phrase_time_limit: parseFloat(document.getElementById('cfgPhraseTimeLimit').value),
+                speech_pause_threshold: parseFloat(document.getElementById('cfgSpeechPause').value),
                 voice_responses: document.getElementById('cfgVoiceResponses').checked,
                 wake_word_listening: document.getElementById('cfgWakeListening').checked,
             };

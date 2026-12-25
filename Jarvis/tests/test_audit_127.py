@@ -82,29 +82,23 @@ class SpeechChannels(unittest.TestCase):
         pcm = b'\x01\x00\x02\x00'
         self.assertEqual(self.speech._downmix_to_mono(pcm, 1), pcm)
 
-    def test_mixed_channel_chunks_are_kept_not_dropped(self):
-        # Русский фрагмент — моно, английский голос вернул стерео: раньше стерео-фрагмент
-        # молча выбрасывался, теперь он сводится к моно и остаётся в речи.
+    def test_single_voice_output_is_downmixed_and_kept(self):
+        # Даже стерео-ответ одного русского голоса не должен теряться при воспроизведении.
         import array
         calls = []
 
-        def fake_segment(text, token_id, settings, english=False):
-            calls.append(text.strip())
-            if token_id == 'EN_TOKEN':
-                return array.array('h', [2, 4] * 10).tobytes(), 22050, 2
-            return array.array('h', [1] * 10).tobytes(), 22050, 1
+        def fake_segment(text, token_id, settings):
+            calls.append((text.strip(), token_id))
+            return array.array('h', [2, 4] * 10).tobytes(), 22050, 2
 
         mgr = self.speech.VoiceManager()
-        with patch.object(self.speech, '_find_english_voice_token_id', return_value='EN_TOKEN'), \
-                patch.object(mgr, '_synthesize_segment_pcm', side_effect=fake_segment):
+        with patch.object(mgr, '_synthesize_segment_pcm', side_effect=fake_segment):
             pcm, rate, channels = mgr._synthesize_jarvis_pcm('Открой Chrome сейчас', {}, with_effect=False)
         self.assertEqual(channels, 1)
+        self.assertEqual(calls, [('Открой Хром сейчас', self.speech._ONECORE_PAVEL_TOKEN)])
         samples = array.array('h')
         samples.frombytes(pcm)
-        self.assertEqual(len(samples), 30)
-        self.assertEqual(list(samples[:10]), [1] * 10)
-        self.assertEqual(list(samples[10:20]), [3] * 10)  # (2+4)//2
-        self.assertEqual(list(samples[20:]), [1] * 10)
+        self.assertEqual(list(samples), [3] * 10)
 
     def test_speak_stops_current_speech_when_voice_responses_off(self):
         mgr = self.speech.VoiceManager()

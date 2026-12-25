@@ -41,28 +41,31 @@ class EnglishSpeech(unittest.TestCase):
         self.assertGreater(len(out), len(pcm))
         self.assertEqual(self.speech._resample_mono16(pcm, 22050, 22050), pcm)
 
-    def test_english_segment_uses_english_voice(self):
+    def test_mixed_text_uses_one_pavel_voice(self):
         speech = self.speech
         calls = []
 
-        def fake_segment(text, token_id, settings, english=False):
+        def fake_segment(text, token_id, settings):
             calls.append((text.strip(), token_id))
             return b'\x00\x00' * 10, 22050, 1
 
         mgr = speech.VoiceManager()
-        with patch.object(speech, '_find_english_voice_token_id', return_value='EN_TOKEN'), \
-                patch.object(mgr, '_synthesize_segment_pcm', side_effect=fake_segment):
+        with patch.object(mgr, '_synthesize_segment_pcm', side_effect=fake_segment):
             mgr._synthesize_jarvis_pcm('Открой Chrome сейчас', {}, with_effect=False)
-        self.assertEqual([t for _, t in calls],
-                         [speech._ONECORE_PAVEL_TOKEN, 'EN_TOKEN', speech._ONECORE_PAVEL_TOKEN])
+        self.assertEqual(calls, [('Открой Хром сейчас', speech._ONECORE_PAVEL_TOKEN)])
 
-    def test_no_english_voice_falls_back_to_pavel(self):
+    def test_english_text_is_transliterated_for_pavel(self):
         speech = self.speech
         mgr = speech.VoiceManager()
-        with patch.object(speech, '_find_english_voice_token_id', return_value=None), \
-                patch.object(mgr, '_synthesize_segment_pcm', return_value=(b'\x00\x00', 22050, 1)) as seg:
+        with patch.object(mgr, '_synthesize_segment_pcm', return_value=(b'\x00\x00', 22050, 1)) as seg:
             mgr._synthesize_jarvis_pcm('Hello', {}, with_effect=False)
+        self.assertEqual(seg.call_args.args[0], 'Хеллоу')
         self.assertEqual(seg.call_args.args[1], speech._ONECORE_PAVEL_TOKEN)
+
+    def test_transliteration_preserves_russian_and_spells_acronyms(self):
+        self.assertEqual(self.speech.prepare_tts_text('Открой API и CPU'), 'Открой ей-пи-ай и си-пи-ю')
+        self.assertEqual(self.speech.prepare_tts_text('HELLO world'), 'Хеллоу Ворлд')
+        self.assertEqual(self.speech.prepare_tts_text('Привет, Chrome!'), 'Привет, Хром!')
 
 
 if __name__ == '__main__':

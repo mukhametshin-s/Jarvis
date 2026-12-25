@@ -2,7 +2,11 @@ import time
 import traceback
 
 from assistant.listener import listen, last_listen_status
-from config import wake_word, wake_command, load_settings, is_yes
+from config import (
+    DEFAULT_ACTIVE_TIMEOUT, DEFAULT_WAKE_REPLY_TIMEOUT,
+    wake_word, wake_command, load_settings, is_yes,
+    normalize_active_timeout, normalize_wake_reply_timeout,
+)
 from assistant.speech import (
     speak,
     beep,
@@ -21,17 +25,26 @@ from assistant.commands import (
 )
 
 
-DEFAULT_ACTIVE_TIMEOUT = 15
-
-
 def get_active_timeout():
+    """Консольный режим использует тот же таймаут диалога 10–15 секунд, что и GUI."""
     try:
         value = load_settings().get("active_timeout", DEFAULT_ACTIVE_TIMEOUT)
     except Exception:
         return DEFAULT_ACTIVE_TIMEOUT
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or value <= 0:
-        return DEFAULT_ACTIVE_TIMEOUT
-    return value
+    return normalize_active_timeout(value)
+
+
+def get_wake_reply_timeout():
+    """Такой же отдельный таймаут первой речи, как в графическом режиме."""
+    try:
+        settings = load_settings()
+        value = settings.get(
+            "wake_reply_timeout",
+            settings.get("active_timeout", DEFAULT_WAKE_REPLY_TIMEOUT),
+        )
+    except Exception:
+        return DEFAULT_WAKE_REPLY_TIMEOUT
+    return normalize_wake_reply_timeout(value)
 
 
 def wait_for_activation(muted=False):
@@ -83,9 +96,13 @@ def run_command(command):
         speak(no_answer_message(), block=True)
 
 
-def listen_for_command():
-    """Ждёт одну команду до active_timeout; шум и ошибки распознавания не прерывают ожидание."""
-    budget = get_active_timeout()
+def listen_for_command(wake_reply=False):
+    """Ждёт команду, не сокращая ожидание из-за шума или досрочного timeout.
+
+    ``wake_reply=True`` применяется только к первой фразе после активации;
+    последующие команды используют active_timeout.
+    """
+    budget = get_wake_reply_timeout() if wake_reply else get_active_timeout()
     deadline = time.monotonic() + budget
     remaining = budget
     while True:
@@ -94,13 +111,20 @@ def listen_for_command():
         if command:
             return command
         status = last_listen_status()
-        if status not in ("unrecognized", "error") or time.monotonic() >= deadline:
+        if status == "aborted":
             return ""
-        if status == "error":
-            time.sleep(0.1)
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return ""
+        if status == "unrecognized":
+            if not wake_reply:
+                unrecognized_sound()
+            time.sleep(min(0.05, remaining))
         else:
-            unrecognized_sound()
-        remaining = max(1.0, deadline - time.monotonic())
+            # В том числе timeout/empty: ждём оставшееся время, а не выходим
+            # через секунду из-за внутреннего статуса микрофона.
+            time.sleep(min(0.1, remaining))
+        remaining = deadline - time.monotonic()
 
 
 def main():
@@ -120,9 +144,9 @@ def main():
                 muted = False
                 if not command:
                     activation_sound()
-                    command = listen_for_command()
+                    command = listen_for_command(wake_reply=True)
                     if command and wake_command(command) == "":  # сказали только «Пятница»
-                        command = listen_for_command()
+                        command = listen_for_command(wake_reply=True)
                 if not command:
                     if last_listen_status() != "aborted":
                         beep()
