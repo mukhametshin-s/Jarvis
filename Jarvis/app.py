@@ -19,9 +19,18 @@ import time
 import traceback
 from pathlib import Path
 
-import webview
+from assistant.lazy import LazyModule
+webview = LazyModule('webview')
 
-from assistant.listener import listen, last_listen_status
+# Импорт speech_recognition и PyAudio откладывается до первого обращения к микрофону.
+def listen(*args, **kwargs):
+    from assistant.listener import listen as implementation
+    return implementation(*args, **kwargs)
+
+
+def last_listen_status():
+    from assistant.listener import last_listen_status as implementation
+    return implementation()
 from app_version import __version__
 from config import (
     DEFAULT_ACTIVE_TIMEOUT, DEFAULT_WAKE_REPLY_TIMEOUT, DEFAULT_SPEECH_PAUSE_THRESHOLD,
@@ -461,6 +470,9 @@ class JarvisJsApi:
                 "speech_pause_threshold", DEFAULT_SPEECH_PAUSE_THRESHOLD
             ),
             "voice_profile": settings.get("voice_profile", "jarvis"),
+            "offline_tts": settings.get("offline_tts", False),
+            "alarm_sound": settings.get("alarm_sound", True),
+            "alarm_sound_profile": settings.get("alarm_sound_profile", "gentle"),
             "voice_responses": settings.get("voice_responses", True),
             "wake_word_listening": settings.get("wake_word_listening", True),
             "wake_word": settings.get("wake_word", "Пятница"),
@@ -508,11 +520,16 @@ class JarvisJsApi:
             except Exception:
                 pass
 
-        try:
-            from assistant.gemini_ai import gemini_brain
-            gemini_brain._initialize()
-        except Exception:
-            pass
+        if clean.get('offline_tts'):
+            from assistant import silero
+            silero.download_async()
+
+        if any(key in clean for key in ('ai_provider', 'gemini_api_key', 'gemini_model')):
+            try:
+                from assistant.gemini_ai import gemini_brain
+                gemini_brain._initialize()
+            except Exception:
+                pass
 
         if not (dialog_active or is_speaking() or command_lock.locked()):
             return_to_idle()  # подсказка зависит от слова активации и фонового прослушивания
@@ -902,27 +919,31 @@ def main():
 
     active_window.events.loaded += _on_window_loaded
 
-    # Фоновый автозапуск Ollama, если она выбрана провайдером
-    try:
-        from config import load_settings
-        from assistant.ollama_manager import warm_up_async
-        warm_up_async(load_settings())
-    except Exception:
-        traceback.print_exc()
+    # Никакого сетевого I/O или прогрева TTS на потоке GUI. Всё начинается после загрузки окна.
+    def background_startup():
+        try:
+            from assistant.ollama_manager import warm_up_async
+            warm_up_async(load_settings())
+        except Exception:
+            traceback.print_exc()
+        try:
+            from assistant.app_launcher import warm_up_async as warm_up_programs
+            warm_up_programs()
+        except Exception:
+            traceback.print_exc()
+        try:
+            from assistant.memory import memory_manager
+            memory_manager._ensure_memory_files()
+        except Exception:
+            traceback.print_exc()
 
-    # Списки программ готовим заранее: PowerShell отвечает 1–3 секунды
-    from assistant.app_launcher import warm_up_async as warm_up_programs
-    warm_up_programs()
+    def start_background():
+        threading.Thread(target=background_startup, name='Jarvis background', daemon=True).start()
+        threading.Thread(target=voice_loop, name='Jarvis voice', daemon=True).start()
+        threading.Thread(target=_reminder_loop, name='Jarvis reminders', daemon=True).start()
+        threading.Thread(target=_start_tray_icon, args=(api,), name='Jarvis tray', daemon=True).start()
 
-    # Иконка в системном трее: скрытое окно уходит туда, без быстрой панели
-    _start_tray_icon(api)
-
-    # Запускаем голосовой цикл в фоновом потоке
-    worker_thread = threading.Thread(target=voice_loop, daemon=True)
-    worker_thread.start()
-
-    # Напоминания о заданиях: пропущенные выводятся при запуске, остальные — в своё время
-    threading.Thread(target=_reminder_loop, daemon=True).start()
+    active_window.events.loaded += start_background
 
     # Запуск оконного цикла GUI. Без WebView2 pywebview иначе откатывается к устаревшему
     # движку Internet Explorer, и интерфейс отображается неправильно.

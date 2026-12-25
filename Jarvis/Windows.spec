@@ -6,7 +6,8 @@ icon = os.path.join(SPECPATH, 'build', 'jarvis.ico')
 datas = [('gui/index.html', 'gui')]
 binaries = []
 imports = ['pyttsx3.drivers.sapi5', 'pystray._win32', 'win32com.client',
-           'pythoncom', 'webview.platforms.winforms', 'webview.platforms.edgechromium', 'clr']
+           'pythoncom', 'webview.platforms.winforms', 'webview.platforms.edgechromium', 'clr',
+           'torch._C', 'torch.package', 'torch.jit', 'torch._jit_internal']
 for package in ['google.genai', 'openai', 'webview', 'pythonnet', 'clr_loader', 'speech_recognition']:
     data, libs, modules = collect_all(package)
     datas.extend(data)

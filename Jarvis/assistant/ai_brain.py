@@ -180,8 +180,11 @@ class UniversalAIBrain:
     def _build_openai_messages(self, user_text: str, history_limit: int = None) -> list:
         """Собирает системный промпт с долгосрочной памятью + скользящую краткосрочную историю."""
         limit = history_limit or self.max_history * 2
-        if is_knowledge_question(user_text):
+        from assistant.planner import is_followup
+        if is_knowledge_question(user_text) or is_followup(user_text):
             prompt, limit = KNOWLEDGE_PROMPT, min(limit, KNOWLEDGE_HISTORY_MESSAGES)
+            if is_followup(user_text):
+                prompt += '\nЭто короткая реплика к предыдущему ответу. Продолжи конкретную тему из истории, не пересказывай всё сначала. Если тема неясна — уточни, о чём речь.'
         else:
             prompt = self._get_system_prompt()
         return [{"role": "system", "content": prompt}, *self._recent_history(user_text, limit),
@@ -209,7 +212,8 @@ class UniversalAIBrain:
         if no_think:
             # Qwen3: отключаем длинные рассуждения, иначе они съедают лимит токенов.
             messages[0]["content"] += "\n/no_think"
-        knowledge = is_knowledge_question(user_text)
+        from assistant.planner import is_followup
+        knowledge = is_knowledge_question(user_text) or is_followup(user_text)
         temperature = KNOWLEDGE_TEMPERATURE if knowledge else TEMPERATURE
         tools = {} if knowledge else {"tools": OPENAI_TOOLS_SCHEMA, "tool_choice": "auto"}
         resp = create(

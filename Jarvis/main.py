@@ -1,7 +1,16 @@
 import time
 import traceback
 
-from assistant.listener import listen, last_listen_status
+def listen(*args, **kwargs):
+    from assistant.listener import listen as implementation
+    return implementation(*args, **kwargs)
+
+
+def last_listen_status():
+    from assistant.listener import last_listen_status as implementation
+    return implementation()
+
+
 from config import (
     DEFAULT_ACTIVE_TIMEOUT, DEFAULT_WAKE_REPLY_TIMEOUT,
     wake_word, wake_command, load_settings, is_yes,

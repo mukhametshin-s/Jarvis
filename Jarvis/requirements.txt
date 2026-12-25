@@ -11,3 +11,5 @@ openai==3.74.1
 pystray==0.19.5
 pywin32==311; sys_platform == "win32"
 audioop-lts==0.2.2; python_version >= "3.13"
+# CPU-only: build_windows.py выбирает локальную сборку +cpu из официального индекса.
+torch==2.6.0

@@ -16,8 +16,16 @@ _DATE_RE = re.compile(
 
 def route_command(text):
     text = str(text or "")
+    from assistant.memory import memory_manager
+    from config import wake_command
+    stripped = wake_command(text)
+    if stripped is not None:
+        text = stripped
     local = handle_command(text.strip().rstrip('.!?'))
     if local is not None:
+        if not str(local).startswith('__'):
+            memory_manager.add_message('user', text)
+            memory_manager.add_message('assistant', str(local))
         return local
     reply = get_response(text)
     # Служебные ответы принимаем только от локального обработчика.
@@ -47,14 +55,24 @@ def get_response(text, save_history: bool = True):
         "доброе утро",
         "добрый вечер"
     ]:
-        return "Привет! Рада тебя слышать."
+        response = "Привет! Рада тебя слышать."
+        if save_history:
+            from assistant.memory import memory_manager
+            memory_manager.add_message('user', text)
+            memory_manager.add_message('assistant', response)
+        return response
 
     if text_clean in [
         "как дела",
         "как ты",
         "как поживаешь"
     ]:
-        return "У меня всё отлично. Готова к работе."
+        response = "У меня всё отлично. Готова к работе."
+        if save_history:
+            from assistant.memory import memory_manager
+            memory_manager.add_message('user', text)
+            memory_manager.add_message('assistant', response)
+        return response
 
     if text_clean in [
         "кто ты",
@@ -62,14 +80,24 @@ def get_response(text, save_history: bool = True):
         "что ты такое"
     ]:
         name = settings.get("assistant_name", "Пятница")
-        return f"Я {name}, твой персональный голосовой ассистент."
+        response = f"Я {name}, твой персональный голосовой ассистент."
+        if save_history:
+            from assistant.memory import memory_manager
+            memory_manager.add_message('user', text)
+            memory_manager.add_message('assistant', response)
+        return response
 
     if text_clean in [
         "спасибо",
         "спасибо тебе",
         "благодарю"
     ]:
-        return "Всегда к твоим услугам."
+        response = "Всегда к твоим услугам."
+        if save_history:
+            from assistant.memory import memory_manager
+            memory_manager.add_message('user', text)
+            memory_manager.add_message('assistant', response)
+        return response
 
     if (
         text_clean == "который час"
@@ -96,6 +124,24 @@ def get_response(text, save_history: bool = True):
         now = datetime.now()
         return f"Сегодня {WEEKDAYS[now.weekday()]}, {now.day} {MONTHS[now.month - 1]} {now.year} года."
 
+    from assistant import planner
+    from assistant.memory import memory_manager
+    history = memory_manager.get_short_term_history()
+    if planner.acknowledgment(text):
+        response = 'Рада, что интересно! Могу рассказать подробнее.' if history else 'Рада, что понравилось!'
+        if save_history:
+            memory_manager.add_message('user', text)
+            memory_manager.add_message('assistant', response)
+        return response
+    if settings.get('ai_enabled', True) and planner.needs_planning(text):
+        actions = planner.plan(text, settings, history)
+        if actions:
+            response = planner.execute(actions)
+            if response:
+                if save_history:
+                    memory_manager.add_message('user', text)
+                    memory_manager.add_message('assistant', response)
+                return response
     if settings.get("ai_enabled", True):
         return ai_brain.process(text, save_history=save_history)
     return None

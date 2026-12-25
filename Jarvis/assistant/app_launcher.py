@@ -166,17 +166,21 @@ def _refresh_start_apps():
             _load_start_apps()
 
 
-def get_start_apps():
+def get_start_apps(wait=False):
     """Все программы из «Пуска» через Get-StartApps, включая приложения Microsoft Store.
 
-    Устаревший список отдаётся сразу, а обновляется в фоне: команда не ждёт PowerShell.
+    Устаревший список отдаётся сразу, а обновляется в фоне; wait=True только для команды, не GUI.
     """
     if os.name != "nt":
         return []
     loaded_at, apps = _start_apps_cache
     if not loaded_at:
-        _refresh_start_apps()  # первый раз: ждём уже начатую при старте загрузку, а не запускаем вторую
-        return _start_apps_cache[1]
+        if wait:
+            _refresh_start_apps()
+            return _start_apps_cache[1]
+        if not _start_apps_lock.locked():
+            threading.Thread(target=_refresh_start_apps, daemon=True).start()
+        return []
     if time.monotonic() - loaded_at >= _START_APPS_TTL:
         threading.Thread(target=_refresh_start_apps, daemon=True).start()
     return apps
@@ -228,7 +232,7 @@ def find_app_shortcuts(app_name, min_score=1):
     if not normalize_name(app_name):
         return []
     score, matches = _best_matches(app_name, list_shortcuts(), min_score)
-    if score < 80 or not all(match.exists() for match in matches):
+    if score < 80 or not all(not isinstance(match, Path) or match.exists() for match in matches):
         # Не нашли или ярлык уже удалён: программу могли только что установить — перечитываем папки.
         score, matches = _best_matches(app_name, list_shortcuts(refresh=True), min_score)
     if score < 80:
@@ -252,6 +256,9 @@ SYSTEM_COMMAND_ALIASES = {
 SHELL_ALIASES = {
     "telegram": "shell:AppsFolder\\TelegramMessengerLLP.TelegramDesktop_t4vj0pshhgkwm!Telegram.TelegramDesktop.Store",
     "телеграм": "shell:AppsFolder\\TelegramMessengerLLP.TelegramDesktop_t4vj0pshhgkwm!Telegram.TelegramDesktop.Store",
+    "xbox": "shell:AppsFolder\\Microsoft.GamingApp_8wekyb3d8bbwe!Microsoft.Xbox.App",
+    "roblox": "shell:AppsFolder\\ROBLOXCORPORATION.ROBLOX_55nm5eh3cm0pr!App",
+    "роблокс": "shell:AppsFolder\\ROBLOXCORPORATION.ROBLOX_55nm5eh3cm0pr!App",
 }
 
 _PATH_CHARS = ("\\", "/", ":")

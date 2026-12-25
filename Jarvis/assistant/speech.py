@@ -1,19 +1,52 @@
 import array
+import math
+import os
 import re
 import threading
-import winsound
+import time
+from pathlib import Path
 from xml.sax.saxutils import escape as xml_escape
 
-import pyaudio
-import pythoncom
-import pyttsx3
-import win32com.client
+from assistant.lazy import LazyModule
+
+winsound = LazyModule('winsound')
+pyaudio = LazyModule('pyaudio')
+pythoncom = LazyModule('pythoncom')
+pyttsx3 = LazyModule('pyttsx3')
+win32com = LazyModule('win32com')
 
 from config import load_settings
 
 _ONECORE_PAVEL_TOKEN = (
     r"HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Speech_OneCore\Voices\Tokens\MSTTS_V110_ruRU_PavelM"
 )
+_ONECORE_IRINA_TOKEN = (
+    r"HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Speech_OneCore\Voices\Tokens\MSTTS_V110_ruRU_IrinaM"
+)
+
+# Пять разных голосов, пять Silero-speaker ID; SAPI fallback различается тембром/скоростью.
+VOICE_PROFILES = {
+    'jarvis': {'label': 'Пятница — спокойный (Silero Baya)', 'speaker': 'baya', 'token': _ONECORE_PAVEL_TOKEN,
+               'pitch': -4, 'rate': 0, 'effect': True},
+    'kseniya': {'label': 'Ксения — тёплый женский (Silero Kseniya)', 'speaker': 'kseniya', 'token': _ONECORE_IRINA_TOKEN,
+                'pitch': 0, 'rate': 0, 'effect': False},
+    'xenia': {'label': 'Ксения 2 — мягкий женский (Silero Xenia)', 'speaker': 'xenia', 'token': _ONECORE_IRINA_TOKEN,
+              'pitch': 2, 'rate': -10, 'effect': False},
+    'aidar': {'label': 'Айдар — уверенный мужской (Silero Aidar)', 'speaker': 'aidar', 'token': _ONECORE_PAVEL_TOKEN,
+              'pitch': -2, 'rate': 8, 'effect': False},
+    'eugene': {'label': 'Евгений — глубокий мужской (Silero Eugene)', 'speaker': 'eugene', 'token': _ONECORE_PAVEL_TOKEN,
+               'pitch': -6, 'rate': -12, 'effect': False},
+    'pavel': {'label': 'Павел — системный голос (совместимость)', 'speaker': 'eugene', 'token': _ONECORE_PAVEL_TOKEN,
+              'pitch': 0, 'rate': 0, 'effect': False},
+    'default': {'label': 'Системный голос (совместимость)', 'speaker': 'baya', 'token': _ONECORE_PAVEL_TOKEN,
+                'pitch': 0, 'rate': 0, 'effect': False},
+}
+SELECTABLE_VOICES = ('jarvis', 'kseniya', 'xenia', 'aidar', 'eugene')
+
+
+def voice_profile(value):
+    return VOICE_PROFILES.get(str(value or '').lower().strip(), VOICE_PROFILES['jarvis'])
+
 
 _LATIN_RE = re.compile(r"[A-Za-z]")
 _CYRILLIC_RE = re.compile(r"[\u0400-\u04FF]")
@@ -221,6 +254,11 @@ class VoiceManager:
 
         voices = engine.getProperty("voices")
         selected_voice = (settings.get("voice_name") or "").strip().lower()
+        profile = str(settings.get('voice_profile', 'jarvis')).lower()
+        if profile in ('kseniya', 'xenia') and not selected_voice:
+            selected_voice = 'irina'
+        if profile in ('aidar', 'eugene') and not selected_voice:
+            selected_voice = 'pavel'
 
         voice_chosen = False
         if selected_voice:
@@ -263,17 +301,26 @@ class VoiceManager:
 
     def _synthesize_segment_pcm(self, text: str, token_id: str, settings: dict):
         """Синтезирует текст выбранным токеном SAPI без смены диктора."""
-        voice = win32com.client.Dispatch("SAPI.SpVoice")
-        token = win32com.client.Dispatch("SAPI.SpObjectToken")
-        token.SetId(token_id)
-        voice.Voice = token
+        client = win32com.client
+        voice = client.Dispatch("SAPI.SpVoice")
+        token = client.Dispatch("SAPI.SpObjectToken")
+        try:
+            token.SetId(token_id)
+            voice.Voice = token
+        except Exception:
+            if token_id == _ONECORE_IRINA_TOKEN:
+                token.SetId(_ONECORE_PAVEL_TOKEN)
+                voice.Voice = token
+            else:
+                raise
 
-        speech_rate = int(settings.get("speech_rate", 210))
+        profile = voice_profile(settings.get('voice_profile', 'jarvis'))
+        speech_rate = int(settings.get("speech_rate", 210)) + profile['rate']
         sapi_rate = max(-10, min(10, round((speech_rate - 185) / 20)))
         voice.Rate = sapi_rate
         voice.Volume = 100
 
-        mem = win32com.client.Dispatch("SAPI.SpMemoryStream")
+        mem = client.Dispatch("SAPI.SpMemoryStream")
         try:
             mem.Format.Type = 22  # SPSF_22kHz16BitMono: единый формат для всех голосов
         except Exception:
@@ -283,7 +330,8 @@ class VoiceManager:
         safe_text = xml_escape(text)
         # Понижаем тембр для спокойного баритона в стиле Д.Ж.А.Р.В.И.С.
         # Не добавляем <lang>: он может заставить SAPI выбрать другой голос.
-        ssml = f"<pitch absmiddle='-4'>{safe_text}</pitch>"
+        pitch = profile['pitch']
+        ssml = f"<pitch absmiddle='{pitch}'>{safe_text}</pitch>"
         voice.Speak(ssml, 8)  # 8 = SVSFIsXML
 
         pcm_bytes = bytes(mem.GetData())
@@ -300,8 +348,9 @@ class VoiceManager:
         if not _is_speakable(prepared):
             return b"", 22050, 1
 
+        token = voice_profile(settings.get('voice_profile', 'jarvis'))['token']
         pcm_bytes, sample_rate, channels = self._synthesize_segment_pcm(
-            prepared, _ONECORE_PAVEL_TOKEN, settings
+            prepared, token, settings
         )
         if not pcm_bytes:
             return b"", sample_rate, 1
@@ -389,12 +438,23 @@ class VoiceManager:
         initialized = False
         profile = str(settings.get("voice_profile", "jarvis")).lower().strip()
         try:
-            pythoncom.CoInitialize()
-            initialized = True
-            if profile in ("jarvis", "pavel"):
+            if os.name == 'nt':
+                pythoncom.CoInitialize()
+                initialized = True
+            if profile in SELECTABLE_VOICES and settings.get('offline_tts', False):
+                try:
+                    from assistant import silero
+                    pcm, rate, channels = silero.synthesize(text, voice_profile(profile)['speaker'])
+                    if pcm:
+                        if not stopped.is_set():
+                            self._play_pcm(pcm, rate, channels, stopped)
+                        return
+                except Exception as e:
+                    print(f'⚠️ Silero недоступен, использую SAPI: {e}')
+            if profile in SELECTABLE_VOICES or profile == 'pavel':
                 try:
                     pcm, rate, channels = self._synthesize_jarvis_pcm(
-                        text, settings, with_effect=(profile == "jarvis")
+                        text, settings, with_effect=voice_profile(profile)['effect']
                     )
                     if pcm:
                         if not stopped.is_set():
@@ -472,8 +532,55 @@ def _beep(frequency: int, duration: int):
     """winsound.Beep бросает RuntimeError, если нет звукового устройства: звук не критичен."""
     try:
         winsound.Beep(frequency, duration)
-    except (RuntimeError, OSError) as exc:
+    except (RuntimeError, OSError, ImportError) as exc:
         print(f"⚠️ Не удалось воспроизвести сигнал: {exc}")
+
+
+ALARM_MELODIES = {
+    'gentle': ((523, .32), (659, .32), (784, .48), (659, .32), (523, .48)),
+    'chime': ((659, .30), (784, .30), (988, .45), (784, .30), (659, .45)),
+    'dawn': ((440, .32), (554, .32), (659, .36), (880, .55), (659, .40)),
+}
+
+
+def _play_alarm_tone(frequency, duration):
+    """Мягкий синус с затуханием; стандартный Beep — fallback при отсутствии PyAudio."""
+    if os.name != 'nt':
+        return False
+    sample_rate = 22050
+    count = int(sample_rate * duration)
+    envelope = max(1, int(sample_rate * .06))
+    pcm = array.array('h')
+    for i in range(count):
+        fade = min(1, i / envelope, (count - i) / envelope)
+        pcm.append(int(9000 * fade * math.sin(2 * math.pi * frequency * i / sample_rate)))
+    try:
+        pa = pyaudio.PyAudio()
+        stream = pa.open(format=pyaudio.paInt16, channels=1, rate=sample_rate, output=True)
+        try:
+            stream.write(pcm.tobytes())
+        finally:
+            stream.stop_stream()
+            stream.close()
+            pa.terminate()
+        return True
+    except Exception:
+        return False
+
+
+def timer_alarm():
+    """Долгий, приятный сигнал таймера/будильника; не прерывает озвучку, только после него."""
+    settings = load_settings()
+    if not settings.get('alarm_sound', True):
+        return
+    name = str(settings.get('alarm_sound_profile', 'gentle')).lower()
+    melody = ALARM_MELODIES.get(name, ALARM_MELODIES['gentle'])
+    for _ in range(2):
+        for frequency, duration in melody:
+            if not _play_alarm_tone(frequency, duration):
+                _beep(frequency, int(duration * 1000))
+            time.sleep(.07)
+        time.sleep(.25)
 
 
 def beep():

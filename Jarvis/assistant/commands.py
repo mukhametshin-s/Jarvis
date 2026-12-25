@@ -9,6 +9,7 @@ from assistant.app_closer import (
 import ast
 import ctypes
 import math
+import ntpath
 import os
 import re
 import subprocess
@@ -17,11 +18,14 @@ import time
 import webbrowser
 
 from datetime import date, datetime, timedelta
+from difflib import SequenceMatcher
 from pathlib import Path
 from urllib.parse import quote_plus, urlparse
 
 import psutil
-from PIL import ImageGrab
+from assistant.lazy import LazyModule
+
+ImageGrab = LazyModule('PIL.ImageGrab')
 
 from config import FILE_LOCK, load_tasks, plural, save_tasks
 from assistant import day_tasks, file_ops
@@ -33,18 +37,20 @@ from assistant.ru_time import combine, day_label, describe_date, format_time, pa
 # ТАЙМЕР
 # =========================================================
 
-timer_lock = threading.Lock()
+timer_lock = threading.RLock()
 active_timer = None
 timer_end_time = None
 timer_label = ""
+timer_paused_remaining = None
 
 
 def speak_timer_finished(label=""):
 
-    from assistant.speech import speak
+    from assistant.speech import speak, timer_alarm
 
     label = str(label or "").strip()
 
+    timer_alarm()
     speak(
         f"Время вышло: {label}."
         if label
@@ -57,6 +63,7 @@ def timer_finished(label=""):
     global active_timer
     global timer_end_time
     global timer_label
+    global timer_paused_remaining
 
     with timer_lock:
         if active_timer is not threading.current_thread():
@@ -64,6 +71,7 @@ def timer_finished(label=""):
         active_timer = None
         timer_end_time = None
         timer_label = ""
+        timer_paused_remaining = None
 
     speak_timer_finished(label)
 
@@ -76,6 +84,7 @@ def start_timer(seconds, label=""):
     global active_timer
     global timer_end_time
     global timer_label
+    global timer_paused_remaining
 
     if isinstance(seconds, bool) or not isinstance(seconds, (int, float)):
         return False
@@ -91,6 +100,7 @@ def start_timer(seconds, label=""):
 
             active_timer.cancel()
 
+        timer_paused_remaining = None
         timer_end_time = (
             time.monotonic() + seconds
         )
@@ -114,18 +124,21 @@ def cancel_timer():
     global active_timer
     global timer_end_time
     global timer_label
+    global timer_paused_remaining
 
     with timer_lock:
 
-        if active_timer is None:
+        if active_timer is None and timer_paused_remaining is None:
 
             return False
 
-        active_timer.cancel()
+        if active_timer is not None:
+            active_timer.cancel()
 
         active_timer = None
         timer_end_time = None
         timer_label = ""
+        timer_paused_remaining = None
 
     return True
 
@@ -140,30 +153,88 @@ def get_timer_label():
 def get_timer_remaining():
 
     with timer_lock:
-
-        if (
-            active_timer is None
-            or timer_end_time is None
-        ):
-
+        if timer_paused_remaining is not None:
+            return int(timer_paused_remaining + 0.999)
+        if active_timer is None or timer_end_time is None:
             return None
+        remaining = timer_end_time - time.monotonic()
 
-        remaining = (
-            timer_end_time - time.monotonic()
-        )
+    return max(0, int(remaining + 0.999))
 
-    if remaining <= 0:
 
-        return 0
+def _timer_remaining_exact():
+    if timer_paused_remaining is not None:
+        return timer_paused_remaining
+    if active_timer is not None and timer_end_time is not None:
+        return max(0, timer_end_time - time.monotonic())
+    return None
 
-    return int(
-        remaining + 0.999
-    )
+
+def timer_paused():
+    with timer_lock:
+        return timer_paused_remaining is not None
+
+
+def pause_timer():
+    global active_timer, timer_end_time, timer_paused_remaining
+    with timer_lock:
+        if timer_paused_remaining is not None:
+            return 'Таймер уже на паузе.'
+        remaining = _timer_remaining_exact()
+        if remaining is None:
+            return 'Сейчас активного таймера нет.'
+        if active_timer is not None:
+            active_timer.cancel()
+        active_timer = None
+        timer_end_time = None
+        timer_paused_remaining = remaining
+    return f'Таймер на паузе. Осталось {format_duration(remaining)}.'
+
+
+def resume_timer():
+    global timer_paused_remaining
+    with timer_lock:
+        if timer_paused_remaining is None:
+            return 'Таймер уже идёт.' if active_timer is not None else 'Сейчас активного таймера нет.'
+        remaining, label = timer_paused_remaining, timer_label
+        start_timer(remaining, label)
+    return f'Таймер продолжен. Осталось {format_duration(remaining)}.'
+
+
+def adjust_timer(delta):
+    """Изменяет текущий таймер, сохраняя метку и паузу; никогда не создаёт новый при отсутствии."""
+    global active_timer, timer_end_time, timer_label, timer_paused_remaining
+    if isinstance(delta, bool) or not isinstance(delta, (int, float)) or not math.isfinite(delta) or not delta:
+        return 'Уточните, на сколько изменить время таймера.'
+    with timer_lock:
+        remaining = _timer_remaining_exact()
+        if remaining is None:
+            return 'Сейчас активного таймера нет. Сначала поставьте таймер.'
+        new_remaining = remaining + delta
+        if new_remaining > MAX_TIMER_SECONDS:
+            return 'Таймер не должен превышать 7 суток.'
+        label, paused = timer_label, timer_paused_remaining is not None
+        if new_remaining <= 0:
+            if active_timer is not None:
+                active_timer.cancel()
+            active_timer = None
+            timer_end_time = None
+            timer_label = ''
+            timer_paused_remaining = None
+        elif paused:
+            timer_paused_remaining = new_remaining
+        else:
+            start_timer(new_remaining, label)
+    if new_remaining <= 0:
+        speak_timer_finished(label)
+        return 'Таймер завершён: время вышло.'
+    suffix = ' Таймер на паузе.' if paused else ''
+    return f'Время таймера изменено. Осталось {format_duration(new_remaining)}.{suffix}'
 
 
 def format_duration(seconds):
 
-    seconds = int(seconds)
+    seconds = int(math.ceil(seconds))
 
     hours = seconds // 3600
     minutes = (
@@ -440,6 +511,49 @@ def extract_timer_seconds(text):
     return None
 
 
+_TIMER_MODIFY_RE = re.compile(
+    r'^(?:(?:пожалуйста|мне|сейчас|давай)\s+)*(?P<verb>укороти(?:ть)?|сократи(?:ть)?|уменьши(?:ть)?|'
+    r'убавь|убавить|убери|убрать|отними|отнять|вычти|вычесть|сними|снять|увеличь|увеличить|'
+    r'продли(?:ть)?|добавь|добавить|прибавь|прибавить|накинь|накинуть)\b', re.I,
+)
+_TIMER_MINUS = {'укороти', 'укоротить', 'сократи', 'сократить', 'уменьши', 'уменьшить', 'убавь', 'убавить',
+               'убери', 'убрать', 'отними', 'отнять', 'вычти', 'вычесть', 'сними', 'снять'}
+_TIMER_PAUSE_RE = re.compile(r'^(?:(?:пожалуйста|мне|сейчас)\s+)*(?:(?:поставь|поставить|включи|включить)\s+(?:(?:этот|текущий|мой|активный)?\s*таймер\s+)?(?:на\s+)?паузу|пауза|приостанови(?:ть)?)(?:\s+(?:этот|текущий|мой|активный)?\s*таймер(?:а|у)?)?[.!?]*$')
+_TIMER_RESUME_RE = re.compile(r'^(?:(?:пожалуйста|мне|сейчас)\s+)*(?:продолжи(?:ть)?|возобнови(?:ть)?|сними(?:те)?\s+(?:(?:этот|текущий|мой|активный)?\s*таймер\s+)?с\s+паузы|снять\s+с\s+паузы)(?:\s+(?:этот|текущий|мой|активный)?\s*таймер)?[.!?]*$')
+
+
+def timer_action(text):
+    """Локальное намерение изменения текущего таймера, не создание нового."""
+    phrase = intent.clean_phrase(text).strip(' .!?')
+    if not phrase:
+        return None
+    explicit = bool(re.search(r'\bтаймер\w*\b', phrase))
+    if _TIMER_PAUSE_RE.fullmatch(phrase):
+        if explicit or get_timer_remaining() is not None:
+            return pause_timer()
+    if _TIMER_RESUME_RE.fullmatch(phrase):
+        if explicit or timer_paused():
+            return resume_timer()
+    match = _TIMER_MODIFY_RE.match(phrase)
+    if not match and explicit:
+        relative = re.search(r'\b(?:короче|меньше|длиннее|больше)\b', phrase)
+        if relative and re.search(r'\b(?:сделай|поставь|измени)\b', phrase):
+            seconds = extract_timer_seconds(phrase)
+            if seconds is None:
+                return 'Уточните, на сколько минут или секунд изменить таймер.'
+            return adjust_timer(-seconds if relative.group() in ('короче', 'меньше') else seconds)
+    if not match or not (explicit or get_timer_remaining() is not None):
+        return None
+    if not explicit and re.search(r'\b(?:задач|задани|дело|файл|папк|музык|звук|громкост)', phrase):
+        return None
+    seconds = extract_timer_seconds(phrase)
+    if seconds is None:
+        if re.fullmatch(r'(?:убери|убрать|сними|снять)\s+(?:(?:этот|текущий|мой|активный)\s+)?таймер', phrase):
+            return None  # «убери таймер» — прежняя команда отмены, не изменения длительности
+        return 'Уточните, на сколько минут или секунд изменить таймер.' if explicit else None
+    return adjust_timer(-seconds if match.group('verb').lower() in _TIMER_MINUS else seconds)
+
+
 # =========================================================
 # WINDOWS MEDIA KEYS
 # =========================================================
@@ -579,7 +693,12 @@ APP_ALIASES = {
 
     "dota2": [
         "dota2"
-    ]
+    ],
+    "яндекс музыка": ["yandexmusic"],
+    "yandex music": ["yandexmusic"],
+    "roblox": ["roblox"],
+    "роблокс": ["roblox"],
+    "xbox": ["xbox"],
 }
 
 
@@ -707,7 +826,12 @@ KNOWN_PROCESSES = {
 
     "dota2": [
         "dota2.exe"
-    ]
+    ],
+    "яндекс музыка": ["Яндекс Музыка.exe", "YandexMusic.exe", "Yandex.Music.exe"],
+    "yandex music": ["Яндекс Музыка.exe", "YandexMusic.exe", "Yandex.Music.exe"],
+    "roblox": ["RobloxPlayerBeta.exe", "RobloxPlayer.exe", "Roblox.exe", "RobloxPlayerLauncher.exe"],
+    "роблокс": ["RobloxPlayerBeta.exe", "RobloxPlayer.exe", "Roblox.exe", "RobloxPlayerLauncher.exe"],
+    "xbox": ["GamingApp.exe", "XboxApp.exe", "XboxPcApp.exe"],
 }
 
 
@@ -738,6 +862,14 @@ _TELEGRAM_PATHS = [
     os.path.expandvars(r"%LOCALAPPDATA%\Telegram Desktop\Telegram.exe"),
 ]
 
+_YANDEX_MUSIC_PATHS = [
+    os.path.expandvars(r"%LOCALAPPDATA%\Programs\YandexMusic\Яндекс Музыка.exe"),
+    os.path.expandvars(r"%LOCALAPPDATA%\Programs\YandexMusic\YandexMusic.exe"),
+    os.path.expandvars(r"%LOCALAPPDATA%\Programs\YandexMusic\Yandex.Music.exe"),
+    os.path.expandvars(r"%LOCALAPPDATA%\Yandex\YandexMusic\Яндекс Музыка.exe"),
+    r"C:\Program Files\YandexMusic\Яндекс Музыка.exe",
+]
+
 _VSCODE_PATHS = [
     os.path.expandvars(r"%LOCALAPPDATA%\Programs\Microsoft VS Code\Code.exe"),
     r"C:\Program Files\Microsoft VS Code\Code.exe",
@@ -751,6 +883,9 @@ COMMON_PATHS = {
     "яндекс": _YANDEX_BROWSER_PATHS,
     "яндекс браузер": _YANDEX_BROWSER_PATHS,
     "браузер": _YANDEX_BROWSER_PATHS,
+    "яндекс музыка": _YANDEX_MUSIC_PATHS,
+    "yandex music": _YANDEX_MUSIC_PATHS,
+    "yandexmusic": _YANDEX_MUSIC_PATHS,
     "chrome": _CHROME_PATHS,
     "хром": _CHROME_PATHS,
     "msedge": _EDGE_PATHS,
@@ -940,13 +1075,64 @@ def _shell_open(target):
     return _startfile(target, wait=1.0 if scheme == "shell" else 0.3)
 
 
+def _local_executable(app):
+    if app.key == 'яндекс музыка':
+        return next((path for path in _YANDEX_MUSIC_PATHS if os.path.isfile(path)), None)
+    if app.key == 'roblox':
+        local = os.environ.get('LOCALAPPDATA')
+        if local:
+            root = Path(local) / 'Roblox' / 'Versions'
+            try:
+                candidates = [p for p in root.glob('*/RobloxPlayerBeta.exe') if p.is_file()]
+                if not candidates:
+                    candidates = [p for p in root.glob('*/RobloxPlayer.exe') if p.is_file()]
+                if candidates:
+                    return str(max(candidates, key=lambda path: path.stat().st_mtime))
+            except OSError:
+                pass
+        return None
+    return None
+
+
+def _executable_parent(path):
+    return ntpath.dirname(path) if '\\' in str(path) else str(Path(path).parent)
+
+
 def _launch_known_app(app):
     """Запускает приложение из каталога intent.APPS: команда Windows, затем протокол."""
+    if app.key in ('яндекс музыка', 'roblox', 'xbox'):
+        from assistant import app_launcher
+        if app.key == 'roblox':
+            local = _local_executable(app)
+            if local and (_spawn_and_verify([local], cwd=_executable_parent(local)) or _shell_open(local)):
+                return True
+        # Для Store AUMID узнаём у Windows: Roblox имеет несколько разных package ID.
+        if app.key in ('roblox', 'xbox') and os.name == 'nt':
+            app_launcher.get_start_apps(wait=True)
+        if app.key in ('roblox', 'xbox'):
+            for title in app.shortcuts:
+                for candidate in app_launcher.find_app_shortcuts(title, min_score=80):
+                    if isinstance(candidate, app_launcher.StoreApp) and _shell_open(str(candidate)):
+                        return True
+        if app.key == 'яндекс музыка':
+            # У некоторых установщиков exe лежит в папке, но ярлыка в «Пуск» нет.
+            local = _local_executable(app)
+            if local and (_spawn_and_verify([local], cwd=_executable_parent(local)) or _shell_open(local)):
+                return True
+            for title in app.shortcuts:
+                for candidate in app_launcher.find_app_shortcuts(title, min_score=80):
+                    if isinstance(candidate, Path) and candidate.exists() and _startfile(str(candidate)):
+                        return True
     for exe in app.exes:
-        path = shutil_which(exe) or _find_in_app_paths(exe + ".exe")
+        path = shutil_which(exe) or _find_in_app_paths(exe if exe.lower().endswith('.exe') else exe + '.exe')
         # taskmgr и подобные требуют повышения прав: CreateProcess отказывает, ShellExecute — нет.
         if path and (_spawn_and_verify([path]) or _shell_open(path)):
             return True
+    if app.key in ('roblox', 'xbox'):
+        for uri in app.uris:
+            if _shell_open(uri):
+                return True
+        return False
     return any(_shell_open(uri) for uri in app.uris)
 
 
@@ -956,6 +1142,8 @@ def launch_app(app_name):
     if known is not None:
         if _launch_known_app(known):
             return True
+        if known.key in ('roblox', 'xbox'):
+            return False
         app_name = known.key
 
     normalized = normalize_text(
@@ -1026,6 +1214,34 @@ def launch_app(app_name):
 
 
 
+_last_app = None
+_app_context_lock = threading.Lock()
+_APP_PRONOUNS = {'его', 'ее', 'её', 'это', 'эту', 'этот', 'приложение', 'программу', 'программа', 'окно',
+                 'последнее приложение', 'последнюю программу', 'текущую программу', 'это приложение', 'эту программу'}
+
+
+def remember_app(name):
+    global _last_app
+    if not name:
+        return
+    known = intent.resolve_app(name)
+    with _app_context_lock:
+        _last_app = (known.key if known else str(name), known.name if known else str(name))
+
+
+def last_app():
+    with _app_context_lock:
+        return _last_app
+
+
+def resolve_app_reference(name):
+    phrase = intent.clean_phrase(name)
+    if phrase not in _APP_PRONOUNS:
+        return name
+    current = last_app()
+    return current[0] if current else ''
+
+
 def open_application(app_name):
     """
     Общий путь запуска для голосовых команд и инструментов ИИ.
@@ -1033,14 +1249,20 @@ def open_application(app_name):
     """
     known = intent.resolve_app(app_name)
     if launch_app(app_name):
+        remember_app(known.key if known else app_name)
         return "launched", known.name if known else app_name, []
     if known is None:
-        return launch_from_start_menu(intent.clean_target(app_name) or app_name)
+        status, name, alternatives = launch_from_start_menu(intent.clean_target(app_name) or app_name)
+        if status == 'launched':
+            remember_app(name or app_name)
+        return status, name, alternatives
     # Для известного приложения подходит только точное название: «параметры» не должны
     # открыть случайный ярлык «Языковые параметры».
     for title in known.shortcuts or (known.key,):
         status, _, _ = launch_from_start_menu(title, min_score=80)
         if status in ("launched", "error"):
+            if status == 'launched':
+                remember_app(known.key)
             return status, known.name, []
     return "not_found", known.name, []
 
@@ -1349,6 +1571,7 @@ def open_url(url):
 def _open_in_browser(target):
     try:
         if webbrowser.open(target):
+            remember_app('браузер')
             return True
     except (OSError, webbrowser.Error) as error:
         print("Ошибка webbrowser.open:", error)
@@ -1356,6 +1579,7 @@ def _open_in_browser(target):
     if hasattr(os, "startfile"):
         try:
             os.startfile(target)
+            remember_app('браузер')
             return True
         except OSError as error:
             print("Ошибка os.startfile для URL:", error)
@@ -1364,6 +1588,7 @@ def _open_in_browser(target):
         browser_exe = find_app(browser_alias)
         if browser_exe and os.path.isabs(browser_exe):
             if _spawn_and_verify([browser_exe, target], cwd=str(Path(browser_exe).parent)):
+                remember_app(browser_alias)
                 return True
 
     return False
@@ -1376,9 +1601,8 @@ YANDEX_MUSIC_URL = (
 
 def open_yandex_music():
 
-    return open_url(
-        YANDEX_MUSIC_URL
-    )
+    status, _, _ = open_application('яндекс музыка')
+    return status == 'launched'
 
 
 def music_play_pause():
@@ -1903,45 +2127,126 @@ def _task_done_reply(task):
     return Reply(f"Задание {task['text']} выполнено.")
 
 
+_TASK_STOP = {'на', 'в', 'по', 'для', 'и', 'а', 'мне', 'мой', 'моя', 'мое', 'сегодня', 'завтра', 'задание', 'задачу', 'задача', 'дело'}
+_TASK_SYNONYMS = {'промпт': 'промт', 'промпта': 'промт', 'промта': 'промт', 'prompt': 'промт',
+                  'написать': 'написать', 'написал': 'написать', 'написала': 'написать', 'составить': 'написать',
+                  'составил': 'написать', 'составила': 'написать', 'подготовить': 'написать', 'подготовил': 'написать',
+                  'покупка': 'купить', 'купил': 'купить', 'купила': 'купить'}
+
+
+def _task_key(text):
+    words = re.findall(r'[a-zа-я0-9]+', normalize_text(text))
+    result = []
+    for word in words:
+        if word in _TASK_STOP:
+            continue
+        word = _TASK_SYNONYMS.get(word, word)
+        if len(word) > 5:
+            word = re.sub(r'(?:ами|ями|ами|ах|ях|ов|ев|ей|ой|ом|ем|ым|ие|ые|ий|ый|[аяуюеыиоьй])$', '', word)
+        result.append(word)
+    return ' '.join(result)
+
+
+def _task_score(query, title):
+    query, title = _task_key(query), _task_key(title)
+    if not query or not title:
+        return 0
+    if query == title:
+        return 100
+    if f' {query} ' in f' {title} ':
+        return 90
+    qwords, twords = query.split(), title.split()
+    overlap = sum(word in twords for word in qwords)
+    if overlap == len(qwords) and len(qwords) >= 2:
+        return 85
+    if len(qwords) == 1 and qwords[0] in twords:
+        return 80
+    ratio = SequenceMatcher(None, query, title).ratio()
+    if ratio >= 0.78:
+        return int(ratio * 80)
+    if len(qwords) > 1 and overlap / len(qwords) >= 0.65:
+        return int(55 + overlap / len(qwords) * 15)
+    return 0
+
+
+def _find_task(tasks, query):
+    """Точное/похожее совпадение; неоднозначность не приводит к изменению чужого задания."""
+    active = [task for task in tasks if day_tasks.is_active(task)]
+    scored = sorted(((_task_score(query, task.get('text', '')), task) for task in active),
+                    key=lambda pair: pair[0], reverse=True)
+    if not scored or scored[0][0] < 60:
+        return None, []
+    best = scored[0][0]
+    tied = [task for score, task in scored if score == best]
+    if len(tied) > 1:
+        return None, tied
+    if best >= 75:
+        return scored[0][1], []
+    # При слабом совпадении ИИ получает кандидатов; если она не уверена, уточняем.
+    if len(scored) > 1 and scored[1][0] >= best - 5:
+        return None, [task for score, task in scored if score >= best - 5]
+    return None, []
+
+
+def _task_not_found(query, ambiguous=()):
+    if ambiguous:
+        names = ', '.join(str(task.get('text', '')) for task in ambiguous[:5])
+        return f'Нашла несколько похожих заданий: {names}. Уточните, какое именно.'
+    return f'Не нашла активное задание «{query}». Уточните название или попросите добавить новое.'
+
+
+def _task_to_change(task_text, action):
+    from assistant import planner
+    from config import load_settings
+    query = normalize_text(task_text)
+    query = re.sub(r'^(?:задачу|задание|задача|задачи|дело)\s+', '', query).strip()
+    if not query or query in ('задачу', 'задание', 'задача', 'дело'):
+        return None, [], f'Не понял, какую задачу {action}.'
+    tasks = load_tasks()
+    task, ambiguous = _find_task(tasks, query)
+    if task is not None and not task.get('id'):
+        if day_tasks.ensure_ids(tasks):
+            save_tasks(tasks)
+    if task is None and not ambiguous and len(_task_key(query).split()) >= 2:
+        active = [item for item in tasks if day_tasks.is_active(item)]
+        if active:
+            changed = day_tasks.ensure_ids(tasks)
+            if changed:
+                save_tasks(tasks)
+            selected = planner.task_match(query, active, load_settings())
+            if selected:
+                task = day_tasks.find_by_id(tasks, selected)
+    return task, ambiguous, '' if task is not None else _task_not_found(query, ambiguous)
+
+
 def complete_task(task_text):
-
-    task_text = normalize_text(
-        task_text
-    )
-
-    # «отметь задачу купить хлеб выполненной»: слово «задачу» — не часть названия
-    task_text = re.sub(r"^(?:задачу|задание|задача|задачи)\s+", "", task_text)
-
-    if not task_text:
-
-        return "Не понял, какую задачу отметить."
-
     with FILE_LOCK:
-
+        task, _, message = _task_to_change(task_text, 'отметить')
+        if task is None:
+            return message
         tasks = load_tasks()
+        day_tasks.ensure_ids(tasks)
+        current = day_tasks.find_by_id(tasks, task.get('id')) if task.get('id') else task
+        if current is None or not day_tasks.is_active(current):
+            return _task_not_found(task_text)
+        day_tasks.complete(current)
+        save_tasks(tasks)
+        return _task_done_reply(current)
 
-        for task in tasks:
 
-            if not day_tasks.is_active(task):
-
-                continue
-
-            if task_text in normalize_text(
-                task.get("text", "")
-            ):
-
-                day_tasks.ensure_ids(tasks)
-                day_tasks.complete(task)
-
-                save_tasks(
-                    tasks
-                )
-
-                return _task_done_reply(task)
-
-    return (
-        "Не нашёл такую активную задачу."
-    )
+def delete_task(task_text):
+    """Удаляет существующее задание, не файл и не новую задачу."""
+    with FILE_LOCK:
+        task, _, message = _task_to_change(task_text, 'удалить')
+        if task is None:
+            return message
+        tasks = load_tasks()
+        target = day_tasks.find_by_id(tasks, task.get('id')) if task.get('id') else task
+        if target is None or not day_tasks.is_active(target):
+            return _task_not_found(task_text)
+        tasks.remove(target)
+        save_tasks(tasks)
+        return Reply(f'Задание {target["text"]} удалено.')
 
 
 def complete_task_by_id(task_id):
@@ -3562,6 +3867,10 @@ def close_app(app_name):
     Принудительное завершение — только для процессов без видимых окон.
     Возвращает True, если что-то было закрыто.
     """
+    global _last_app
+    app_name = resolve_app_reference(app_name)
+    if not app_name:
+        return False
 
     targets = _close_targets(
         app_name
@@ -3613,6 +3922,9 @@ def close_app(app_name):
 
         return False
 
+    if closed and last_app() and last_app()[0] == app_name:
+        with _app_context_lock:
+            _last_app = None
     return closed
 
 
@@ -3784,11 +4096,11 @@ def _handle_search(command):
 def _open_browser():
 
     if launch_app("браузер"):
-
+        remember_app('яндекс браузер')
         return "Открываю Яндекс Браузер."
 
     if open_url("https://www.google.com/"):
-
+        remember_app('браузер')
         return "Открываю браузер по умолчанию."
 
     return "Не удалось открыть браузер."
@@ -3888,11 +4200,19 @@ def _handle_open(command):
 
 
 def _handle_close(command):
+    global _last_app
 
-    app = intent.resolve_app(command.target)
+    target = resolve_app_reference(command.target)
+    if not target:
+        return 'Не знаю, какое приложение вы открывали последним. Назовите его.'
+    app = intent.resolve_app(target)
 
     if app is None or not app.processes:
-
+        if app is None and last_app() and target == last_app()[0]:
+            title = last_app()[1]
+            if close_app(target):
+                return f'Закрываю {title}.'
+            return f'Приложение {title} сейчас не запущено.'
         return None
 
     if any(is_blocked_process(name) for name in app.processes):
@@ -3901,6 +4221,9 @@ def _handle_close(command):
 
     if close_app(app.key):
 
+        if last_app() and last_app()[0] == app.key:
+            with _app_context_lock:
+                _last_app = None
         return f"Закрываю {app.name}."
 
     return f"Приложение {app.name} сейчас не запущено."
@@ -3909,6 +4232,20 @@ def _handle_close(command):
 def handle_command(text):
 
     raw_text = " ".join(str(text or "").split())  # с исходным регистром: имена файлов
+
+    from assistant.planner import split_commands
+    parts = split_commands(raw_text)
+    if len(parts) > 1:
+        from assistant.brain import get_response
+        replies = []
+        for part in parts:
+            answer = handle_command(part)
+            if answer is None:
+                answer = get_response(part, save_history=False)
+            if answer in ('__HELP_TOPICS__', '__CONFIRM_SHUTDOWN__', '__CONFIRM_RESTART__'):
+                return answer  # опасное действие не выполняется без отдельного подтверждения
+            replies.append(str(answer) if answer else f'Не поняла действие «{part}». Уточните, что сделать.')
+        return ' '.join(replies)
 
     text = normalize_text(
         intent.fix_keyboard_layout(text)
@@ -3968,6 +4305,10 @@ def handle_command(text):
     # ТАЙМЕР
     # =====================================================
 
+    timer_change = timer_action(text)
+    if timer_change is not None:
+        return timer_change
+
     if (
         text in [
             "отмени таймер",
@@ -4011,6 +4352,7 @@ def handle_command(text):
         return (
             "До конца таймера осталось "
             f"{format_duration(remaining)}."
+            + (" Таймер на паузе." if timer_paused() else "")
         )
 
     timer_seconds = (
@@ -4072,7 +4414,7 @@ def handle_command(text):
         )
 
     # =====================================================
-    # МУЗЫКА — ЯНДЕКС MUSIC WEB
+    # МУЗЫКА — установленное приложение, без автоматического перехода на сайт
     # =====================================================
 
     if (
@@ -4082,8 +4424,9 @@ def handle_command(text):
     ):
 
         if open_yandex_music():
+            remember_app('яндекс музыка')
             return "Открываю Яндекс Музыку."
-        return "Не удалось открыть Яндекс Музыку в браузере."
+        return "Не удалось открыть Яндекс Музыку: приложение не найдено на компьютере."
 
     if text in [
         "поставь музыку",
@@ -4091,11 +4434,10 @@ def handle_command(text):
         "включи музыку пожалуйста"
     ]:
 
-        # Play/Pause сразу после открытия вкладки не нажимаем: страница ещё
-        # не загрузилась, и клавиша достанется другому плееру.
         if open_yandex_music():
+            remember_app('яндекс музыка')
             return "Открываю Яндекс Музыку."
-        return "Не удалось открыть Яндекс Музыку в браузере."
+        return "Не удалось открыть Яндекс Музыку: приложение не найдено на компьютере."
 
     if text in [
         "пауза",
@@ -4215,22 +4557,25 @@ def handle_command(text):
     # ЗАДАЧИ
     # =====================================================
 
-    if text.startswith(
-        "добавь задачу"
-    ):
-
-        # Берём название из исходной фразы, чтобы регистр имён не терялся.
-        task = re.sub(
-            r"^добавь\s+задачу\s*:?\s*",
-            "",
-            intent.fix_keyboard_layout(raw_text),
-            count=1,
-            flags=re.IGNORECASE,
-        ).strip()
-
-        return add_task(
-            task
-        )
+    from assistant.planner import task_action
+    task_intent = task_action(raw_text)
+    if task_intent:
+        action, target = task_intent
+        if action == 'add':
+            # Регистры имён сохраняем: «Позвонить Ивану», а не «позвонить ивану».
+            target = re.sub(r'^(?:(?:пожалуйста|мне|нам|сейчас)\s+)*(?:добавь|добавить|создай|создать|запиши|записать|поставь|поставить)\s+(?:(?:новую|новое|мою|мое)\s+)?(?:задачу|задание|дело)\s*:?\s*', '',
+                            intent.fix_keyboard_layout(raw_text), count=1, flags=re.I).strip()
+            return add_task(target)
+        if action == 'complete':
+            if text == 'отметь задачу выполненной':
+                return complete_task('задачу')  # совместимость: уточнение, а не добавление
+            return complete_task(target)
+        if action == 'delete':
+            return delete_task(target)
+        if action == 'list_today':
+            return get_today_tasks()
+        if action == 'list_tomorrow':
+            return get_tomorrow_tasks()
 
     if (
         "что мне сегодня нужно сделать"
@@ -4250,26 +4595,6 @@ def handle_command(text):
     ):
 
         return get_tomorrow_tasks()
-
-    if (
-        text.startswith(
-            "отметь "
-        )
-        and (
-            " выполненной" in text
-            or " выполнено" in text
-        )
-    ):
-
-        task = re.sub(
-            r"\s+(?:выполненной|выполнено)$",
-            "",
-            text[len("отметь "):].strip()
-        )
-
-        return complete_task(
-            task.strip()
-        )
 
     # =====================================================
     # СКРИНШОТ
@@ -4301,7 +4626,6 @@ def handle_command(text):
     if _OPEN_FOUND_RE.fullmatch(phrase):
 
         if _last_found is None:
-
             # Ничего не искали: пусть поймёт ИИ по истории диалога.
             return None
 
@@ -4421,6 +4745,9 @@ def handle_command(text):
     if command is None:
         # Не команда — ответит ИИ.
         return None
+
+    if command.kind == 'close' and not command.target:
+        return 'Какое приложение закрыть?'
 
     return {
         "open": _handle_open,

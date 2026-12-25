@@ -162,6 +162,9 @@ DEFAULT_SETTINGS = {
     "speech_pause_threshold": DEFAULT_SPEECH_PAUSE_THRESHOLD,
     "speech_rate": 210,
     "voice_profile": "jarvis",
+    "offline_tts": False,
+    "alarm_sound": True,
+    "alarm_sound_profile": "gentle",
     "wake_word": "Пятница",
     "startup_sound": True,
     "command_sound": True,
@@ -327,7 +330,8 @@ def save_settings(settings):
 # ---------------------------------------------------------
 
 AI_PROVIDERS = ("auto", "gemini", "openrouter", "ollama")
-VOICE_PROFILES = ("jarvis", "pavel", "default")
+VOICE_PROFILES = ("jarvis", "kseniya", "xenia", "aidar", "eugene", "pavel", "default")
+ALARM_SOUND_PROFILES = ("gentle", "chime", "dawn")
 _MAX_TEXT = 512
 
 
@@ -438,6 +442,9 @@ SETTINGS_VALIDATORS = {
         v, MIN_SPEECH_PAUSE_THRESHOLD, MAX_SPEECH_PAUSE_THRESHOLD
     ),
     "voice_profile": lambda v: _clean_choice(v, VOICE_PROFILES),
+    "offline_tts": _clean_bool,
+    "alarm_sound": _clean_bool,
+    "alarm_sound_profile": lambda v: _clean_choice(v, ALARM_SOUND_PROFILES),
     "voice_responses": _clean_bool,
     "wake_word_listening": _clean_bool,
     "wake_word": lambda v: _clean_text(v, 50, allow_empty=False),

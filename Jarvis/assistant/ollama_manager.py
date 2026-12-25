@@ -74,7 +74,7 @@ def _get_json(url: str, timeout: float = 2.0):
 
 
 def is_running(openai_url: str) -> bool:
-    return _get_json(_probe_root(openai_url) + "/api/version") is not None
+    return _get_json(_probe_root(openai_url) + "/api/version", timeout=0.7) is not None
 
 
 def installed_models(openai_url: str) -> list:
@@ -143,6 +143,74 @@ def pick_model(openai_url: str, wanted: str):
             if name.lower().split("/")[-1].split(":")[0] == family.split("/")[-1]:
                 return name
     return models[0] if models else None
+
+
+_planner_models = {}
+_planner_lock = threading.Lock()
+
+
+def pick_planner_model(openai_url, wanted):
+    """Кеширует список моделей; Qwen3 предпочтительнее, быстрые варианты не блокируют GUI."""
+    key = (openai_url, wanted)
+    now = time.monotonic()
+    with _planner_lock:
+        cached = _planner_models.get(key)
+        if cached and now - cached[0] < 120:
+            return cached[1]
+    names = installed_models(openai_url)
+    result = None
+    if wanted in names or (wanted and ':' not in wanted and wanted + ':latest' in names):
+        result = wanted
+    if not result:
+        qwen = [name for name in names if name.lower().startswith(('qwen3', 'qwen2.5'))]
+        if qwen:
+            result = sorted(qwen, key=lambda name: (':8b' not in name, ':4b' not in name, name))[0]
+    with _planner_lock:
+        _planner_models[key] = (now, result)
+    return result
+
+
+def _post_json(path, payload, timeout=8):
+    request = urllib.request.Request(path, data=json.dumps(payload, ensure_ascii=False).encode('utf-8'),
+                                     headers={'Content-Type': 'application/json'}, method='POST')
+    with _OPENER.open(request, timeout=timeout) as response:
+        return json.loads(response.read().decode('utf-8', 'replace'))
+
+
+def request_json(openai_url, model, messages, timeout=8.0, max_tokens=192):
+    """Нативный Ollama JSON mode и /no_think: один короткий запрос, без tool-loop."""
+    body = {'model': model, 'messages': messages, 'stream': False, 'format': 'json',
+            'options': {'temperature': 0, 'num_predict': max_tokens, 'num_ctx': 2048}, 'keep_alive': '30m'}
+    if is_qwen3(model):
+        body['think'] = False
+    try:
+        data = _post_json(_probe_root(openai_url) + '/api/chat', body, timeout)
+    except Exception as error:
+        if not (is_qwen3(model) and ('think' in str(error).lower() or getattr(error, 'code', None) == 400)):
+            raise
+        body.pop('think', None)
+        data = _post_json(_probe_root(openai_url) + '/api/chat', body, timeout)
+    message = data.get('message', {}) if isinstance(data, dict) else {}
+    content = strip_thinking(message.get('content', '')) if isinstance(message, dict) else ''
+    if not content:
+        return None
+    try:
+        return json.loads(content)
+    except (ValueError, TypeError):
+        return content
+
+
+def preload_model(openai_url, model):
+    """Пустой generate загружает веса в память; не является диалогом и не скачивает модель."""
+    if not model:
+        return False
+    body = {'model': model, 'keep_alive': '30m', 'stream': False}
+    try:
+        _post_json(_probe_root(openai_url) + '/api/generate', body, timeout=30)
+        return True
+    except Exception as error:
+        print(f'⚠️ Прогрев модели Ollama: {error}')
+        return False
 
 
 def create_chat(client, **request):
@@ -441,6 +509,8 @@ def warm_up_async(settings: dict) -> None:
                     print(f"⚠️ В Ollama нет моделей. Выполните: ollama pull {model or 'qwen3:8b'}")
                 elif picked != model:
                     print(f"⚠️ Модель {model} не установлена, отвечать будет {picked}.")
+                if picked:
+                    preload_model(url, picked)
         except Exception as exc:
             print(f"⚠️ Автозапуск Ollama: {exc}")
 

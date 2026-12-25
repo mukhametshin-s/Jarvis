@@ -41,7 +41,7 @@ def main():
     env = ROOT / 'build' / 'windows-venv'
     run(sys.executable, '-m', 'venv', '--clear', env)
     py = env / 'Scripts' / 'python.exe'
-    run(py, '-m', 'pip', 'install', '-r', 'requirements.txt')
+    run(py, '-m', 'pip', 'install', '-r', 'requirements.txt', '--extra-index-url', 'https://download.pytorch.org/whl/cpu')
     run(py, '-m', 'pip', 'check')
     run(py, '-m', 'unittest', 'discover', '-s', 'tests')
     run(py, '-c', 'import app, openai, google.genai, pystray')

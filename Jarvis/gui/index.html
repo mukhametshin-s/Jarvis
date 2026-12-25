@@ -1035,9 +1035,24 @@
         <div class="form-group">
             <label class="form-label">Профиль голоса:</label>
             <select id="cfgVoiceProfile" class="form-select">
-                <option value="jarvis">🤖 Мужской баритон + AI-эффект</option>
-                <option value="pavel">🎙 Мужской голос (Pavel, чистый)</option>
-                <option value="default">🔊 Стандартный голос Windows (Irina)</option>
+                <option value="jarvis">🤖 Пятница — спокойный (Silero Baya)</option>
+                <option value="kseniya">🎙 Ксения — тёплый женский (Silero Kseniya)</option>
+                <option value="xenia">🎙 Ксения 2 — мягкий женский (Silero Xenia)</option>
+                <option value="aidar">🎙 Айдар — уверенный мужской (Silero Aidar)</option>
+                <option value="eugene">🎙 Евгений — глубокий мужской (Silero Eugene)</option>
+            </select>
+            <small class="form-hint">Без Silero используются доступные русские голоса Windows и разные профили тембра.</small>
+        </div>
+        <div class="form-group" style="display:flex;align-items:center;gap:8px;">
+            <input type="checkbox" id="cfgOfflineTts">
+            <label class="form-label" for="cfgOfflineTts" style="margin:0;cursor:pointer;">Офлайн-голоса Silero (скачать модель при включении)</label>
+        </div>
+        <div class="form-group">
+            <label class="form-label" for="cfgAlarmSound">Сигнал таймера:</label>
+            <select id="cfgAlarmSound" class="form-select">
+                <option value="gentle">Мягкий звон — спокойная мелодия</option>
+                <option value="chime">Колокольчики — светлая мелодия</option>
+                <option value="dawn">Рассвет — тёплая мелодия</option>
             </select>
         </div>
         <div class="form-group">
@@ -1888,7 +1903,11 @@
                         }
                         const wake = data.wake_word || 'Пятница';
                         document.getElementById('cfgWake').value = wake;
-                        document.getElementById('cfgVoiceProfile').value = data.voice_profile || 'jarvis';
+                        const profiles = document.getElementById('cfgVoiceProfile');
+                        const legacyProfiles = {pavel: 'eugene', default: 'jarvis'};
+                        profiles.value = legacyProfiles[data.voice_profile] || data.voice_profile || 'jarvis';
+                        document.getElementById('cfgOfflineTts').checked = data.offline_tts === true;
+                        document.getElementById('cfgAlarmSound').value = data.alarm_sound_profile || 'gentle';
                         const rate = data.speech_rate || 210;
                         document.getElementById('cfgSpeechRate').value = rate;
                         document.getElementById('cfgSpeechRateVal').textContent = rate;
@@ -1963,6 +1982,8 @@
                 microphone_index: micSelectValue(),
                 wake_word: wakeWord,
                 voice_profile: document.getElementById('cfgVoiceProfile').value,
+                offline_tts: document.getElementById('cfgOfflineTts').checked,
+                alarm_sound_profile: document.getElementById('cfgAlarmSound').value,
                 speech_rate: parseInt(document.getElementById('cfgSpeechRate').value, 10),
                 active_timeout: parseFloat(document.getElementById('cfgActiveTimeout').value),
                 wake_reply_timeout: parseFloat(document.getElementById('cfgWakeReplyTimeout').value),

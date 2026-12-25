@@ -9,6 +9,7 @@ from assistant.commands import (
     cancel_timer as internal_cancel_timer,
     close_app as internal_close_app,
     complete_task as internal_complete_task,
+    delete_task as internal_delete_task,
     format_file_search_results,
     get_open_apps as internal_get_open_apps,
     get_timer_remaining,
@@ -273,7 +274,7 @@ def tool_open_music() -> str:
     try:
         if internal_open_music():
             return "Яндекс Музыка открыта."
-        return "Не удалось открыть Яндекс Музыку в браузере."
+        return "Не удалось открыть Яндекс Музыку: приложение не найдено на компьютере."
     except Exception as e:
         return f"Ошибка открытия музыки: {str(e)}"
 
@@ -432,8 +433,8 @@ def tool_get_timer_status() -> str:
 def tool_manage_tasks(action: str, task_text: str = "") -> str:
     """
     Управляет списком задач и дел пользователя.
-    Параметр action: 'add' (добавить дело), 'list_today' (список дел на сегодня), 'list_tomorrow' (список дел на завтра), 'complete' (отметить дело выполненным).
-    Параметр task_text: текст задачи (для add и complete).
+    Параметр action: 'add' (добавить дело), 'list_today', 'list_tomorrow', 'complete' (отметить существующее), 'delete' (удалить существующее).
+    Параметр task_text: текст задачи (для add, complete и delete).
     """
     try:
         action = str(action if action is not None else "").lower().strip()
@@ -445,6 +446,8 @@ def tool_manage_tasks(action: str, task_text: str = "") -> str:
             return get_tomorrow_tasks()
         if action == "complete":
             return internal_complete_task(task_text) if task_text else "Не указана задача."
+        if action == "delete":
+            return internal_delete_task(task_text) if task_text else "Не указана задача."
         return f"Неизвестное действие с задачами: {action}"
     except Exception as e:
         return f"Ошибка при работе со списком задач: {str(e)}"
@@ -775,11 +778,11 @@ OPENAI_TOOLS_SCHEMA = [
         "type": "function",
         "function": {
             "name": "tool_manage_tasks",
-            "description": "Управление списком задач: 'add', 'list_today', 'list_tomorrow', 'complete'.",
+            "description": "Управление списком задач: 'add', 'list_today', 'list_tomorrow', 'complete', 'delete'.",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "action": {"type": "string", "enum": ["add", "list_today", "list_tomorrow", "complete"]},
+                    "action": {"type": "string", "enum": ["add", "list_today", "list_tomorrow", "complete", "delete"]},
                     "task_text": {"type": "string", "description": "Текст задачи"},
                 },
                 "required": ["action"],
