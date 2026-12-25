@@ -266,9 +266,14 @@ class ScreenshotsWork(unittest.TestCase):
                     patch.object(commands, "_startfile", return_value=True) as start:
                 commands.handle_command("открой папку со скриншотами")
                 start.assert_called_once_with(str(target))
-                start.reset_mock()
-                commands.handle_command("открой скриншот")
-                start.assert_called_once_with(str(shot.resolve()))
+            # Просмотрщик на Windows может быть «Фотографии», поэтому проверяем
+            # сам вызов открытия картинки, а не конкретный способ.
+            with patch.object(commands, "SCREENSHOT_DIR", target), \
+                    patch.object(commands, "_last_screenshot", None), \
+                    patch.object(commands, "open_image_file", return_value=True) as opener:
+                answer = commands.handle_command("открин скриншот")
+            opener.assert_called_once_with(shot)
+            self.assertIn("Открываю", str(answer))
 
 
 class AiSpeed(unittest.TestCase):
