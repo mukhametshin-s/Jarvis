@@ -462,7 +462,7 @@ class OpenAIClients(unittest.TestCase):
             result = self.brain._process_with_openrouter('привет', {'openrouter_api_key': 'k'})
         self.assertEqual(result, 'ok')
         kwargs = self.factory.call_args.kwargs
-        self.assertEqual((kwargs['timeout'], kwargs['max_retries']), (30, 1))
+        self.assertEqual((kwargs['timeout'], kwargs['max_retries']), (25, 1))
         self.assertEqual(process.call_args.args[0], self.client)
         self.factory.return_value.__exit__.assert_called_once()
 
@@ -480,7 +480,7 @@ class OpenAIClients(unittest.TestCase):
         self.assertEqual(result, 'ok')
         kwargs = self.factory.call_args.kwargs
         # Без повторов: повтор после таймаута заставлял ждать ответа до шести минут.
-        self.assertEqual((kwargs['timeout'], kwargs['max_retries']), (180, 0))
+        self.assertEqual((kwargs['timeout'], kwargs['max_retries']), (75, 0))
         self.assertEqual(process.call_args.args[0], self.client)
         self.factory.return_value.__exit__.assert_called_once()
 

@@ -50,7 +50,7 @@ def download():
             return True
         target.parent.mkdir(parents=True, exist_ok=True)
         temp = target.with_suffix('.part')
-        request = Request(MODEL_URL, headers={'User-Agent': 'Jarvis/1.2'})
+        request = Request(MODEL_URL, headers={'User-Agent': 'Jarvis/1.3'})
         with urlopen(request, timeout=15) as response, temp.open('wb') as output:
             shutil.copyfileobj(response, output)
         if not _valid(temp):

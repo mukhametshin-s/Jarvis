@@ -45,8 +45,12 @@ class OpenScreenshot(unittest.TestCase):
         self.assertNotIn(str(second), answer)
 
     def test_make_screenshot_remembers_path(self):
+        def fake_save(target):
+            Path(target).write_bytes(b'png')
+
         image = patch('assistant.commands.ImageGrab.grab')
         with image as grab:
+            grab.return_value.save.side_effect = fake_save
             path = commands.make_screenshot()
         grab.return_value.save.assert_called_once_with(path)
         self.assertEqual(commands._last_screenshot, path)

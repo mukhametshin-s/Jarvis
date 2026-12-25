@@ -187,7 +187,11 @@ class OllamaAnswers(unittest.TestCase):
     def test_reasoning_is_disabled(self):
         self.create.return_value = reply('ок')
         om.create_chat(self.client, model='qwen3:8b', messages=[])
-        self.assertEqual(self.create.call_args.kwargs['extra_body'], {'reasoning_effort': 'none'})
+        extra = self.create.call_args.kwargs['extra_body']
+        self.assertEqual(extra['reasoning_effort'], 'none')
+        # 1.3.0: модель остаётся в памяти между запросами и работает с меньшим контекстом.
+        self.assertEqual(extra['keep_alive'], '30m')
+        self.assertEqual(extra['options']['num_ctx'], 2048)
 
     def test_model_without_tools_still_answers(self):
         self.create.side_effect = [BadRequest('gemma3:1b does not support tools'), reply('Привет')]
@@ -200,7 +204,8 @@ class OllamaAnswers(unittest.TestCase):
         """qwen3:4b с отключёнными рассуждениями писала их прямо в ответ."""
         self.create.return_value = reply('ок')
         om.create_chat(self.client, model='qwen3:4b', messages=[], max_tokens=300)
-        self.assertNotIn('extra_body', self.create.call_args.kwargs)
+        extra = self.create.call_args.kwargs['extra_body']
+        self.assertNotIn('reasoning_effort', extra)
         self.assertEqual(self.create.call_args.kwargs['max_tokens'], om.THINKING_MAX_TOKENS)
 
     def test_model_without_tools_is_told_not_to_invent(self):

@@ -475,8 +475,12 @@ class WindowsScreenshotFolder(unittest.TestCase):
             self.assertEqual(self.commands._resolve_screenshot_dir().name, 'Снимки экрана')
 
     def test_screenshot_saved_there(self):
+        def fake_save(target):
+            Path(target).write_bytes(b'png')
+
         with TemporaryDirectory() as d, patch.object(self.commands, 'SCREENSHOT_DIR', Path(d)), \
                 patch.object(self.commands, 'ImageGrab') as grab:
+            grab.grab.return_value.save.side_effect = fake_save
             path = self.commands.make_screenshot()
         self.assertEqual(path.parent, Path(d))
         grab.grab.return_value.save.assert_called_once()
@@ -632,12 +636,12 @@ class SpeakFileNameOnly(unittest.TestCase):
 
 
 class VersionConsistency(unittest.TestCase):
-    """Версия 1.2.11 одинакова во всех artifact и инструкциях по релизу."""
+    """Версия 1.3.0 одинакова во всех artifact и инструкциях по релизу."""
 
     def test_versions_match(self):
         import json
         import app_version
-        version = '1.2.11'
+        version = '1.3.0'
         self.assertEqual(app_version.__version__, version)
         self.assertIn(f'#define AppVersion "{version}"', (ROOT / 'Windows.iss').read_text(encoding='utf-8'))
         package = json.loads((ROOT.parent / 'package.json').read_text(encoding='utf-8'))

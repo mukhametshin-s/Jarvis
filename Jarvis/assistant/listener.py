@@ -19,7 +19,11 @@ recognizer.dynamic_energy_threshold = True
 # Короткая команда заканчивается быстро; в длинном вопросе допускается более
 # длинная внутренняя пауза. После порога VAD распознавание запускается сразу.
 recognizer.pause_threshold = 1.0
-SHORT_PAUSE_SECONDS = 0.7
+# 1.3.0: фраза больше не обрывается на паузе в 0,7 секунды — из-за этого терялось
+# начало длинных фраз («Пятница, открой YouTube»). Теперь пауза до конца фразы
+# не короче MIN_END_SILENCE_SECONDS, а короткая фраза ждёт столько же, сколько длинная.
+MIN_END_SILENCE_SECONDS = 1.2
+SHORT_PAUSE_SECONDS = 1.2
 SHORT_PHRASE_SECONDS = 3.0
 # Конец речи ищем относительно её громкости: в шумной комнате уровень никогда не падал ниже
 # порога тишины, и запись тянулась до phrase_time_limit (15 секунд).
@@ -179,8 +183,13 @@ def _listen(timeout=None, phrase_time_limit=None):
     pause_threshold = normalize_speech_pause_threshold(
         settings.get("speech_pause_threshold", DEFAULT_SPEECH_PAUSE_THRESHOLD)
     )
+    # 1.3.0: тишина короче MIN_END_SILENCE_SECONDS не завершает фразу — иначе
+    # распознавание обрывалось уже через секунду после начала речи.
+    pause_threshold = max(pause_threshold, MIN_END_SILENCE_SECONDS)
     recognizer.pause_threshold = pause_threshold
-    short_pause_threshold = min(SHORT_PAUSE_SECONDS, pause_threshold)
+    # Короткая фраза ждёт не меньше обычной паузы: пауза на паузе в середине
+    # фразы больше не отрезает начало команды.
+    short_pause_threshold = max(pause_threshold, SHORT_PAUSE_SECONDS)
 
     language = settings.get("language", "ru-RU")
 

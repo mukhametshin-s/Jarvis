@@ -414,6 +414,74 @@ def _is_timer_question(text):
     )
 
 
+# =========================================================
+# ТОЧНОЕ ВРЕМЯ И ДАТА
+# =========================================================
+
+# «сколько времени», «какой сейчас час», «время» — точный местный ответ вместо
+# рассуждений ИИ про время работы системы.
+_TIME_QUESTION_RE = re.compile(
+    r"^(?:"
+    r"сколько\s+(?:времени|время)"
+    r"|какое\s+время"
+    r"|какой\s+(?:сейчас\s+)?час"
+    r"|который\s+час"
+    r"|что\s+сейчас\s+(?:по\s+времени|время|час)"
+    r"|время\s+сейчас"
+    r"|время"
+    r"|скажи\s+время"
+    r"|время\s+по\s+моему"
+    r")$"
+)
+
+_DATE_QUESTION_RE = re.compile(
+    r"^(?:"
+    r"какое\s+сегодня\s+число"
+    r"|какой\s+сегодня\s+день"
+    r"|какой\s+сегодня\s+день\s+недели"
+    r"|какая\s+сегодня\s+дата"
+    r"|какой\s+день\s+недели"
+    r"|какая\s+дата"
+    r"|какое\s+число"
+    r"|какая\s+сегодня\s+неделя"
+    r")$"
+)
+
+_WEEKDAYS_RU = ("понедельник", "вторник", "среда", "четверг", "пятница", "суббота", "воскресенье")
+_MONTHS_RU = ("января", "февраля", "марта", "апреля", "мая", "июня",
+              "июля", "августа", "сентября", "октября", "ноября", "декабря")
+
+
+def current_time_reply(text):
+    """Точное время и дата по часам компьютера. None — это не вопрос про время."""
+    phrase = normalize_text(text).rstrip("?!. ")
+    if not phrase:
+        return None
+    now = datetime.now()
+    from assistant.speech import clock_in_words, date_in_words
+
+    if _DATE_QUESTION_RE.match(phrase):
+        day_text = (
+            f"Сегодня {_WEEKDAYS_RU[now.weekday()]}, "
+            f"{now.day} {_MONTHS_RU[now.month - 1]} {now.year} года."
+        )
+        spoken = (
+            f"Сегодня {_WEEKDAYS_RU[now.weekday()]}, "
+            f"{date_in_words(now.day, _MONTHS_RU[now.month - 1], now.year)}."
+        )
+        return Reply(day_text, spoken=spoken)
+
+    if not _TIME_QUESTION_RE.match(phrase):
+        return None
+
+    clock = f"{now.hour:02d}:{now.minute:02d}"
+    return Reply(
+        f"Сейчас {clock}.",
+        spoken=f"Сейчас {clock_in_words(now.hour, now.minute)}.",
+    )
+
+
+
 def _timer_value(raw, multiplier):
     """Безопасно переводит число из команды таймера в секунды."""
     try:
@@ -565,6 +633,28 @@ VK_VOLUME_UP = 0xAF
 VK_MEDIA_NEXT_TRACK = 0xB0
 VK_MEDIA_PREV_TRACK = 0xB1
 VK_MEDIA_PLAY_PAUSE = 0xB3
+
+# Что именно можно поставить на паузу: трек, песня, аудио, видео, музыка, плеер.
+_MEDIA_OBJECT = (
+    r"(?:трек\w*|песн\w*|аудио|видео|музык\w*|плеер\w*|звук|"
+    r"воспроизведени\w*|композици\w*|запис\w*)"
+)
+
+# «поставь паузу на трек», «поставь на паузу трек», «пауза на треке», «трек на паузу».
+_MEDIA_PAUSE_RE = re.compile(
+    r"^(?:поставь|поставить|поставьте|включи|взведи|дай)?\s*"
+    r"(?:"
+    r"(?:паузу|пауза)\s+(?:на|с)\s+(?P<obj1>" + _MEDIA_OBJECT + r")"
+    r"|на\s+паузу\s+(?P<obj2>" + _MEDIA_OBJECT + r")"
+    r"|(?P<obj3>" + _MEDIA_OBJECT + r")\s+на\s+паузу"
+    r")$"
+)
+
+# «продолжи трек», «возобнови песню», «верни музыку».
+_MEDIA_RESUME_RE = re.compile(
+    r"^(?:продолжи|продолжить|продолжите|возобнови|возобновить|включи\s+обратно|"
+    r"верни|восстанови)\s+(?P<obj>" + _MEDIA_OBJECT + r")$"
+)
 
 KEYEVENTF_KEYUP = 0x0002
 
@@ -3373,6 +3463,7 @@ _SCREENSHOTS_FOLDER_ID = "B7BEDE81-DF94-4682-A7D8-57A52620B86C"
 
 
 def _resolve_screenshot_dir():
+    """Папка скриншотов Windows: общая «Screenshots», при невозможности — «Документы\\Screenshots»."""
     shell_path = _shell_known_folder(_SCREENSHOTS_FOLDER_ID)
     if shell_path:
         return Path(shell_path)
@@ -3380,6 +3471,11 @@ def _resolve_screenshot_dir():
     candidates = [pictures / "Screenshots", pictures / "Снимки экрана"]
     for candidate in candidates:
         if candidate.is_dir():
+            return candidate
+    documents = Path.home() / "Documents"
+    candidates.extend([documents / "Screenshots", documents / "Снимки экрана"])
+    for candidate in candidates:
+        if candidate.is_dir() and os.access(candidate, os.W_OK):
             return candidate
     return candidates[0]
 
@@ -3420,12 +3516,46 @@ def open_image_file(path):
     return _startfile(target)
 
 
-def make_screenshot():
-
-    SCREENSHOT_DIR.mkdir(
-        parents=True,
-        exist_ok=True
+def _make_screenshot_powershell(path) -> bool:
+    """Запасной захват экрана средствами Windows (PIL иногда не снимает экран)."""
+    script = (
+        "Add-Type -AssemblyName System.Windows.Forms,System.Drawing;"
+        "$b=[System.Windows.Forms.SystemInformation]::VirtualScreen;"
+        "$bmp=New-Object System.Drawing.Bitmap $b.Width,$b.Height;"
+        "$g=[System.Drawing.Graphics]::FromImage($bmp);"
+        "$g.CopyFromScreen($b.Location,[System.Drawing.Point]::Empty,$b.Size);"
+        "$bmp.Save($args[0],[System.Drawing.Imaging.ImageFormat]::Png);"
+        "$g.Dispose();$bmp.Dispose();"
     )
+    try:
+        result = subprocess.run(
+            ["powershell", "-NoProfile", "-NonInteractive", "-Command", script, str(path)],
+            capture_output=True,
+            timeout=30,
+        )
+    except (OSError, subprocess.SubprocessError) as error:
+        print("Запасной снимок экрана не удался:", error)
+        return False
+    ok = result.returncode == 0 and path.exists() and path.stat().st_size > 0
+    if not ok:
+        print("Запасной снимок экрана вернул ошибку:", (result.stderr or b"")[:200])
+    return ok
+
+
+def make_screenshot():
+    """Делает настоящий снимок экрана и сохраняет его в общую папку скриншотов."""
+
+    directory = SCREENSHOT_DIR
+
+    try:
+        directory.mkdir(
+            parents=True,
+            exist_ok=True
+        )
+    except OSError as error:
+        print("Не удалось создать папку скриншотов:", error)
+        directory = Path.home() / "Pictures" / "Screenshots"
+        directory.mkdir(parents=True, exist_ok=True)
 
     timestamp = datetime.now().strftime(
         "%Y-%m-%d_%H-%M-%S"
@@ -3436,15 +3566,38 @@ def make_screenshot():
     )
 
     path = (
-        SCREENSHOT_DIR
+        directory
         / filename
     )
 
-    image = ImageGrab.grab()
+    saved = False
 
-    image.save(
-        path
-    )
+    try:
+
+        image = ImageGrab.grab()
+
+        image.save(
+            path
+        )
+
+        saved = bool(path.exists() and path.stat().st_size > 0)
+
+    except Exception as error:
+
+        print(
+            "Ошибка захвата экрана:",
+            error
+        )
+
+    if not saved:
+        # PIL не справился: снимаем средствами Windows.
+        try:
+            if path.exists():
+                path.unlink()
+        except OSError:
+            pass
+        if not _make_screenshot_powershell(path):
+            raise RuntimeError("Не удалось получить снимок экрана")
 
     _remember_screenshot(
         path
@@ -3470,6 +3623,19 @@ _OPEN_SCREENSHOT_RE = re.compile(
 _OPEN_SHOT_DIR_RE = re.compile(
     r"(?:открой|открыть|покажи|показать)\s+папку\s+(?:со\s+|с\s+)?"
     + _SHOT_NOUN
+)
+
+# «сделай скриншот», «сделай снимок экрана», «сфотографируй экран», «скриншот сделай».
+_MAKE_SCREENSHOT_RE = re.compile(
+    r"^(?:"
+    r"(?:сделай|сделать|делай|возьми|займи|сфотографируй|сфоткай)\s+(?:" + _SHOT_NOUN + r"|экран)"
+    r"|(?:" + _SHOT_NOUN + r")\s+(?:сделай|сделать)"
+    r")$"
+)
+
+# «сделай скриншот и открой его».
+_MAKE_AND_OPEN_SCREENSHOT_RE = re.compile(
+    r"^(?:сделай|сделать)\s+(?:" + _SHOT_NOUN + r")\s+и\s+открой\s+его$"
 )
 
 
@@ -4359,6 +4525,16 @@ def handle_command(text):
             + (" Таймер на паузе." if timer_paused() else "")
         )
 
+    # =====================================================
+    # ТОЧНОЕ ВРЕМЯ И ДАТА
+    # =====================================================
+
+    time_reply = current_time_reply(text)
+
+    if time_reply is not None:
+
+        return time_reply
+
     timer_seconds = (
         extract_timer_seconds(
             text
@@ -4448,7 +4624,7 @@ def handle_command(text):
         "поставь на паузу",
         "поставь аудио на паузу",
         "поставь музыку на паузу"
-    ]:
+    ] or _MEDIA_PAUSE_RE.match(text):
 
         if music_play_pause():
             return "Пауза."
@@ -4459,7 +4635,7 @@ def handle_command(text):
         "продолжи музыку",
         "продолжи аудио",
         "включи обратно"
-    ]:
+    ] or _MEDIA_RESUME_RE.match(text):
 
         if music_play_pause():
             return "Продолжаю воспроизведение."
@@ -4551,7 +4727,13 @@ def handle_command(text):
 
         if result is not None:
 
-            return str(result)
+            # Голосом произносится выбранным диктором: «Результат: четыре», а не цифра.
+            from assistant.speech import number_to_words_ru
+
+            return Reply(
+                str(result),
+                spoken=f"Результат: {number_to_words_ru(result)}",
+            )
 
         # Не выражение (например, «посчитай мне, почему небо голубое»):
         # пусть ответит ИИ.
@@ -4639,10 +4821,7 @@ def handle_command(text):
 
         return delete_last_found_reply()
 
-    if (
-        "сделай скриншот и открой его"
-        in text
-    ):
+    if _MAKE_AND_OPEN_SCREENSHOT_RE.fullmatch(phrase):
 
         try:
 
@@ -4673,21 +4852,25 @@ def handle_command(text):
                 "Не получилось сделать скриншот."
             )
 
-    if text in [
-        "сделай скриншот",
-        "сделай снимок экрана",
-        "сфотографируй экран"
-    ]:
+    if _MAKE_SCREENSHOT_RE.fullmatch(phrase):
 
         try:
 
             path = make_screenshot()
 
-            return (
+            folder = path.parent.name or SCREENSHOT_DIR.name
+
+            return Reply(
                 "Скриншот сохранён "
-                f"в папке {SCREENSHOT_DIR.name}. "
+                f"в папке {folder}. "
                 "Скажите «открой скриншот», "
-                "чтобы посмотреть его."
+                "чтобы посмотреть его.",
+                spoken=(
+                    "Скриншот сохранён "
+                    f"в папке {folder}. "
+                    "Скажите «открой скриншот», "
+                    "чтобы посмотреть его."
+                ),
             )
 
         except Exception as error:

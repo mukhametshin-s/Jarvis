@@ -183,13 +183,14 @@ class ListenerVadRegression(unittest.TestCase):
         return result, recognize, microphone.stream.reads
 
     def test_end_of_phrase_is_recognized_without_waiting_for_dialog_timeout(self):
-        # 10 мс на блок, пауза 0.2 с = 20 тихих блоков. Остальные блоки
-        # нужны только для того, чтобы заметить лишнее ожидание.
-        microphone = _FakeMicrophone([self.speech] + [self.silence] * 100)
+        # 10 мс на блок. 1.3.0: пауза до конца фразы не короче 1,2 с
+        # (MIN_END_SILENCE_SECONDS), даже если в настройках стоит 0,2 с, —
+        # иначе фраза обрывалась примерно через секунду.
+        microphone = _FakeMicrophone([self.speech] + [self.silence] * 200)
         result, recognize, reads = self.run_listen(microphone, timeout=15)
         self.assertEqual(result, "открой хром")
         recognize.assert_called_once()
-        self.assertEqual(reads, 21)  # один блок речи + ровно 20 блоков паузы
+        self.assertEqual(reads, 121)  # один блок речи + 120 блоков паузы (1,2 с)
         self.assertEqual(self.listener.last_listen_status(), "ok")
 
     def test_zero_preroll_does_not_drop_first_speech_block(self):
@@ -209,13 +210,13 @@ class ListenerVadRegression(unittest.TestCase):
         self.assertEqual(self.listener.last_listen_status(), "timeout")
 
     def test_long_phrase_keeps_long_pause_threshold(self):
-        # 301 речевой блок = 3.01 с; пауза 1 с требует 100 тихих блоков,
-        # а не коротких 0.7 с после вычитания паузы из длительности.
-        microphone = _FakeMicrophone([self.speech] * 301 + [self.silence] * 100)
+        # 301 речевой блок = 3.01 с; 1.3.0 — пауза до конца фразы не короче 1.2 с,
+        # то есть 120 тихих блоков, а не 0.7 с после вычитания паузы из длительности.
+        microphone = _FakeMicrophone([self.speech] * 301 + [self.silence] * 200)
         result, recognize, reads = self.run_listen(microphone, timeout=15, pause=1.0)
         self.assertEqual(result, "открой хром")
         recognize.assert_called_once()
-        self.assertEqual(reads, 401)
+        self.assertEqual(reads, 421)
 
 
 class TasksGuiRegression(unittest.TestCase):

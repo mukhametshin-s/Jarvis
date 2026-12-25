@@ -26,8 +26,10 @@ def _clean_tts_text(text: str) -> str:
     return _MARKDOWN_RE.sub(lambda m: m.group(1) or "", text).strip()
 
 # Таймауты (секунды) и число повторов HTTP-клиентов OpenAI-совместимых провайдеров.
-OPENROUTER_TIMEOUT = 30.0
-OLLAMA_TIMEOUT = 180.0  # первый запрос 8B-модели грузит её в память
+OPENROUTER_TIMEOUT = 25.0
+# 1.3.0: 180 секунд означали, что неудачный запрос «висит» три минуты. Модель
+# прогревается заранее, поэтому 75 секунд — с запасом и без долгого ожидания.
+OLLAMA_TIMEOUT = 75.0
 CLIENT_MAX_RETRIES = 1
 # С 0.7 модели на 3–8 млрд параметров «фантазировали» в фактах; ассистенту нужна точность, а не разнообразие.
 TEMPERATURE = 0.3
@@ -36,7 +38,9 @@ KNOWLEDGE_TEMPERATURE = 0.1
 # Длинная история вытесняла из него указания, поэтому локальной модели отдаём только последние реплики.
 LOCAL_HISTORY_MESSAGES = 6
 KNOWLEDGE_HISTORY_MESSAGES = 4
-OLLAMA_MAX_TOKENS = 1024  # с запасом: думающим моделям 300 токенов не хватало даже на начало ответа
+# 1.3.0: ответ голосом — это 1–2 предложения. 1024 токена модель тратила на
+# «размышление» после того, как ответ уже готов, и голос ждал лишние секунды.
+OLLAMA_MAX_TOKENS = 512
 
 SYSTEM_PROMPT = """Ты — Пятница (Friday), персональный голосовой ассистент пользователя на компьютере Windows.
 Твоя цель — мгновенно и точно помогать пользователю: выполнять команды управления компьютером и отвечать на любые вопросы.
@@ -54,6 +58,12 @@ SYSTEM_PROMPT = """Ты — Пятница (Friday), персональный г
 # Для вопросов на знания: без инструментов и роли, иначе небольшие модели отвлекаются на них и путают факты.
 KNOWLEDGE_PROMPT = """Ты — голосовой ассистент. Ответь на вопрос пользователя на русском языке: 2–4 простых предложения, без списков, разметки и смайликов, потому что ответ читают вслух.
 Сообщай только общепринятые, проверенные факты. Сначала назови главную причину или суть её обычным названием, затем коротко объясни. Не придумывай терминов, процессов и чисел. Если точно не знаешь ответа — прямо скажи об этом.
+"""
+
+# 1.3.0: короткий системный промпт для локальной модели. Подробный SYSTEM_PROMPT
+# на 8B-модели без видеокарты съедал несколько секунд только на префикс запроса.
+LOCAL_SYSTEM_PROMPT = """Ты — Пятница, голосовой ассистент на компьютере Windows. Отвечай по-русски, кратко и живо: 1–2 предложения, без разметки, списков и смайликов — ответ читают вслух.
+Сообщай только достоверные факты, ничего не выдумывай. Для действия на компьютере вызови инструмент; если инструментов нет — прямо скажи, что не можешь выполнить действие.
 """
 
 _ACTION_REQUEST_RE = re.compile(
@@ -118,6 +128,23 @@ _NEEDS_TOOL_RE = re.compile(
     r"задач|дела\b|таймер|\bмо[йяеи]|\bмен[яе]|\bмне\b|\bмной|сегодня|сейчас|завтра|найди|открой"
 )
 
+# 1.3.0: локальной модели описание 25 инструментов заметно замедляет ответ —
+# это самый дорогой кусок префикса. Запросам без действий инструменты не нужны.
+_TOOL_TOPIC_RE = re.compile(
+    r"погод|температур|курс|новост|скриншот|снимок|таймер|задач|заметк|дел\b|"
+    r"памят|запомни|забудь|истори|что у меня открыто|программы открыты|"
+    r"загрузк|процессор|диск\b|интернет|выключи|закрой|удали",
+    re.IGNORECASE,
+)
+
+
+def needs_tools(user_text: str) -> bool:
+    """Нужны ли модели инструменты для этой фразы (влияет на скорость локального ответа)."""
+    text = str(user_text or "")
+    if _ACTION_REQUEST_RE.search(text):
+        return True
+    return bool(_TOOL_TOPIC_RE.search(text))
+
 
 def is_knowledge_question(text: str) -> bool:
     lowered = " ".join(str(text or "").lower().replace("ё", "е").split())
@@ -153,9 +180,10 @@ class UniversalAIBrain:
         self.max_history = 10
         self.last_error = ""  # почему нет ответа — эту причину услышит пользователь
 
-    def _get_system_prompt(self) -> str:
+    def _get_system_prompt(self, local: bool = False) -> str:
         now = datetime.now().strftime("%d.%m.%Y, %H:%M")
-        return f"{SYSTEM_PROMPT}Сейчас {now}.\n" + memory_manager.get_system_prompt_context()
+        base = LOCAL_SYSTEM_PROMPT if local else SYSTEM_PROMPT
+        return f"{base}Сейчас {now}.\n" + memory_manager.get_system_prompt_context()
 
     def _recent_history(self, user_text: str, limit: int) -> list:
         """Последние реплики диалога без прошлых ответов на этот же вопрос.
@@ -177,7 +205,7 @@ class UniversalAIBrain:
             result = result[1:]  # ответ без вопроса только сбивает модель
         return result
 
-    def _build_openai_messages(self, user_text: str, history_limit: int = None) -> list:
+    def _build_openai_messages(self, user_text: str, history_limit: int = None, local: bool = False) -> list:
         """Собирает системный промпт с долгосрочной памятью + скользящую краткосрочную историю."""
         limit = history_limit or self.max_history * 2
         from assistant.planner import is_followup
@@ -186,7 +214,7 @@ class UniversalAIBrain:
             if is_followup(user_text):
                 prompt += '\nЭто короткая реплика к предыдущему ответу. Продолжи конкретную тему из истории, не пересказывай всё сначала. Если тема неясна — уточни, о чём речь.'
         else:
-            prompt = self._get_system_prompt()
+            prompt = self._get_system_prompt(local=local)
         return [{"role": "system", "content": prompt}, *self._recent_history(user_text, limit),
                 {"role": "user", "content": user_text}]
 
@@ -206,14 +234,21 @@ class UniversalAIBrain:
         return results
 
     def _process_openai_compatible(self, client, model: str, user_text: str, max_tokens: int, save_history: bool,
-                                   no_think: bool = False, create=None, history_limit: int = None):
+                                   no_think: bool = False, create=None, history_limit: int = None,
+                                   allow_tools: bool = True, local: bool = False):
         create = create or client.chat.completions.create
-        messages = self._build_openai_messages(user_text, history_limit)
+        messages = self._build_openai_messages(user_text, history_limit, local=local)
         if no_think:
             # Qwen3: отключаем длинные рассуждения, иначе они съедают лимит токенов.
             messages[0]["content"] += "\n/no_think"
         from assistant.planner import is_followup
         knowledge = is_knowledge_question(user_text) or is_followup(user_text)
+        if not allow_tools and not knowledge:
+            # Локальная модель без инструментов: описание 25 функций съедало
+            # несколько секунд только на префикс. Честно говорим, что действий нет.
+            from assistant.ollama_manager import _NO_TOOLS_NOTE
+            messages[0]["content"] += _NO_TOOLS_NOTE
+            knowledge = True
         temperature = KNOWLEDGE_TEMPERATURE if knowledge else TEMPERATURE
         tools = {} if knowledge else {"tools": OPENAI_TOOLS_SCHEMA, "tool_choice": "auto"}
         resp = create(
@@ -364,6 +399,8 @@ class UniversalAIBrain:
                                                        save_history=save_history,
                                                        history_limit=LOCAL_HISTORY_MESSAGES,
                                                        no_think=ollama_manager.is_qwen3(model),
+                                                       allow_tools=needs_tools(user_text),
+                                                       local=True,
                                                        create=partial(ollama_manager.create_chat, client))
         except Exception as e:
             print(f"⚠️ Ошибка Ollama (модель {model}): {e}")

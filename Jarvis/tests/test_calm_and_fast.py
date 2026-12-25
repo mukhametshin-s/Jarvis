@@ -305,10 +305,12 @@ class ListenerTimeouts(unittest.TestCase):
         self.assertAlmostEqual(self.clock - 100, 5, delta=1.1)
 
     def test_short_command_is_recognized_quickly(self):
+        # 1.3.0: фраза не обрывается раньше, чем пройдёт пауза до конца фразы (1,2 с),
+        # поэтому команда распознаётся примерно через 2,4 с, а не через 1,9 с.
         self.feed(lambda second: 200 if second < 1.2 else 1)
         self.assertEqual(self.listener.listen(timeout=5), 'открой википедию')
         self.assertEqual(self.listener.last_listen_status(), 'ok')
-        self.assertLess(self.clock - 100, 1.2 + 0.9)
+        self.assertLess(self.clock - 100, 1.2 + 1.4)
 
     def test_long_question_may_have_pauses(self):
         self.feed(lambda second: 200 if second < 4 or 4.85 < second < 6 else 1)
@@ -319,7 +321,7 @@ class ListenerTimeouts(unittest.TestCase):
         self.listener.recognizer.energy_threshold = 60
         self.feed(lambda second: 200 if second < 1.2 else 10)     # шум громче порога, но намного тише голоса
         self.listener.listen(timeout=5)
-        self.assertLess(self.clock - 100, 2.2)
+        self.assertLess(self.clock - 100, 1.2 + 1.4)
 
     def test_status_is_reset_between_calls(self):
         self.listener._set_listen_status('unrecognized')

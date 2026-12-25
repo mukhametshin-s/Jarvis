@@ -224,6 +224,19 @@ def create_chat(client, **request):
         request["max_tokens"] = max(request.get("max_tokens") or 0, THINKING_MAX_TOKENS)
     else:
         request.setdefault("extra_body", {"reasoning_effort": "none"})
+    # 1.3.0: скорость локального ответа.
+    # keep_alive — модель не выгружается из памяти между запросами;
+    # num_ctx — меньше KV-кэш, а значит быстрее префикс и генерация;
+    # num_predict — не даём модели «думать» после готового ответа.
+    extra = dict(request.get("extra_body") or {})
+    extra.setdefault("keep_alive", "30m")
+    options = dict(extra.get("options") or {})
+    options.setdefault("num_ctx", 4096 if request.get("tools") else 2048)
+    max_tokens = request.get("max_tokens")
+    if isinstance(max_tokens, int) and max_tokens > 0:
+        options.setdefault("num_predict", max_tokens)
+    extra["options"] = options
+    request["extra_body"] = extra
     for _ in range(3):
         try:
             return client.chat.completions.create(**request)

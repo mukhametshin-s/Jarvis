@@ -1088,8 +1088,8 @@
             <input type="range" id="cfgPhraseTimeLimit" min="1" max="300" step="any" value="15" oninput="document.getElementById('cfgPhraseTimeLimitVal').textContent = this.value" style="width:100%;">
         </div>
         <div class="form-group">
-            <label class="form-label" for="cfgSpeechPause">Тихая пауза до конца фразы: <span id="cfgSpeechPauseVal">1.0</span> с</label>
-            <input type="range" id="cfgSpeechPause" min="0.2" max="3" step="any" value="1" oninput="document.getElementById('cfgSpeechPauseVal').textContent = this.value" style="width:100%;">
+            <label class="form-label" for="cfgSpeechPause">Тихая пауза до конца фразы: <span id="cfgSpeechPauseVal">1.2</span> с</label>
+            <input type="range" id="cfgSpeechPause" min="1.2" max="3" step="any" value="1.2" oninput="document.getElementById('cfgSpeechPauseVal').textContent = this.value" style="width:100%;">
             <small class="form-hint">Распознавание начинается сразу после этой паузы, без ожидания таймаута диалога.</small>
         </div>
         <div class="form-group" style="display:flex;align-items:center;gap:8px;">
@@ -1931,7 +1931,7 @@
                         const phraseLimit = data.phrase_time_limit || 15;
                         document.getElementById('cfgPhraseTimeLimit').value = phraseLimit;
                         document.getElementById('cfgPhraseTimeLimitVal').textContent = phraseLimit;
-                        const speechPause = data.speech_pause_threshold || 1;
+                        const speechPause = data.speech_pause_threshold || 1.2;
                         document.getElementById('cfgSpeechPause').value = speechPause;
                         document.getElementById('cfgSpeechPauseVal').textContent = String(speechPause);
                         document.getElementById('cfgVoiceResponses').checked = data.voice_responses !== false;

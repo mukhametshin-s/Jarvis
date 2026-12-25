@@ -171,6 +171,241 @@ def prepare_tts_text(text: str) -> str:
     return _LATIN_WORD_RE.sub(lambda match: _transliterate_english_word(match.group(0)), str(text or ""))
 
 
+# =========================================================
+# ЧИСЛА СЛОВАМИ (для Silero: русская модель читает «2024» как «двадцать ноль двадцать четыре»)
+# =========================================================
+
+_NUM_UNITS = ("ноль", "один", "два", "три", "четыре", "пять", "шесть", "семь", "восемь", "девять")
+_NUM_TEENS = ("десять", "одиннадцать", "двенадцать", "тринадцать", "четырнадцать", "пятнадцать",
+              "шестнадцать", "семнадцать", "восемнадцать", "девятнадцать")
+_NUM_TENS = ("", "", "двадцать", "тридцать", "сорок", "пятьдесят", "шестьдесят", "семьдесят",
+             "восемьдесят", "девяносто")
+_NUM_HUNDREDS = ("", "сто", "двести", "триста", "четыреста", "пятьсот", "шестьсот", "семьсот",
+                 "восемьсот", "девятьсот")
+_NUM_THOUSAND = ("тысяча", "тысячи", "тысяч")
+_NUM_MILLION = ("миллион", "миллиона", "миллионов")
+_NUM_BILLION = ("миллиард", "миллиарда", "миллиардов")
+_NUM_FORMS = (("тысяча", "тысячи", "тысяч"), ("миллион", "миллиона", "миллионов"),
+              ("миллиард", "миллиарда", "миллиардов"))
+
+
+def _plural_form(number: int, forms) -> str:
+    """Выбирает форму числительного: 1 тысяча, 2 тысячи, 5 тысяч."""
+    tail = number % 100
+    if 11 <= tail <= 14:
+        return forms[2]
+    tail %= 10
+    if tail == 1:
+        return forms[0]
+    if 2 <= tail <= 4:
+        return forms[1]
+    return forms[2]
+
+
+def _triplet_to_words(number: int) -> str:
+    """Число от 0 до 999 словами."""
+    if number < 0:
+        return "минус " + _triplet_to_words(-number)
+    if number < 20:
+        return _NUM_TEENS[number - 10] if number >= 10 else _NUM_UNITS[number]
+    if number < 100:
+        tens, unit = divmod(number, 10)
+        return (_NUM_TENS[tens] + " " + _NUM_UNITS[unit]).strip()
+    hundreds, rest = divmod(number, 100)
+    if not rest:
+        return _NUM_HUNDREDS[hundreds]
+    return (_NUM_HUNDREDS[hundreds] + " " + _triplet_to_words(rest)).strip()
+
+
+_FEMININE_UNITS = {"один": "одна", "два": "две"}
+_MASCULINE_UNITS = {"одна": "один", "две": "два"}
+
+
+def _with_gender(words: str, number: int, feminine: bool) -> str:
+    """«один час» / «одна минута»: числительное подстраивается под род существительного."""
+    tail = number % 100
+    if 11 <= tail <= 14:
+        return words
+    if tail % 10 not in (1, 2):
+        return words
+    parts = words.split()
+    if not parts:
+        return words
+    table = _FEMININE_UNITS if feminine else _MASCULINE_UNITS
+    parts[-1] = table.get(parts[-1], parts[-1])
+    return " ".join(parts)
+
+
+def number_to_words_ru(value) -> str:
+    """Число словами по-русски: 2024 -> «две тысячи двадцать четыре», 3.5 -> «три целых пять десятых»."""
+    if isinstance(value, float):
+        if not math.isfinite(value):
+            return str(value)
+        if not value.is_integer():
+            text = f"{abs(value):.6f}".rstrip("0")
+            whole_text, _, fraction = text.partition(".")
+            scale = {1: "десятых", 2: "сотых", 3: "тысячных"}.get(len(fraction), "стотысячных")
+            sign = "минус " if value < 0 else ""
+            return f"{sign}{number_to_words_ru(int(whole_text))} целых {number_to_words_ru(int(fraction))} {scale}"
+        value = int(value)
+    try:
+        number = int(value)
+    except (TypeError, ValueError):
+        return str(value or "")
+    if number == 0:
+        return _NUM_UNITS[0]
+    sign = ""
+    if number < 0:
+        sign = "минус "
+        number = -number
+    parts = []
+    scales = ((10 ** 9, _NUM_BILLION), (10 ** 6, _NUM_MILLION), (10 ** 3, _NUM_THOUSAND))
+    for value_scale, forms in scales:
+        count, number = divmod(number, value_scale)
+        if not count:
+            continue
+        words = _triplet_to_words(count)
+        if value_scale == 10 ** 3:
+            words = _with_gender(words, count, feminine=True)  # «одна тысяча», «две тысячи»
+        parts.append(f"{words} {_plural_form(count, forms)}")
+    if number:
+        parts.append(_triplet_to_words(number))
+    return sign + " ".join(parts)
+
+
+# Порядковые числительные для дат: «25 декабря» -> «двадцать пятого декабря».
+_ORDINAL_MASC = (
+    "первый", "второй", "третий", "четвёртый", "пятый", "шестой", "седьмой", "восьмой",
+    "девятый", "десятый", "одиннадцатый", "двенадцатый", "тринадцатый", "четырнадцатый",
+    "пятнадцатый", "шестнадцатый", "семнадцатый", "восемнадцатый", "девятнадцатый",
+)
+_ORDINAL_MASC_GEN = (
+    "первого", "второго", "третьего", "четвёртого", "пятого", "шестого", "седьмого",
+    "восьмого", "девятого", "десятого", "одиннадцатого", "двенадцатого", "тринадцатого",
+    "четырнадцатого", "пятнадцатого", "шестнадцатого", "семнадцатого", "восемнадцатого",
+    "девятнадцатого",
+)
+_ORDINAL_NEUT = (
+    "первое", "второе", "третье", "четвёртое", "пятое", "шестое", "седьмое", "восьмое",
+    "девятое", "десятое", "одиннадцатое", "двенадцатое", "тринадцатое", "четырнадцатое",
+    "пятнадцатое", "шестнадцатое", "семнадцатое", "восемнадцатое", "девятнадцатое",
+)
+_ORDINAL_NEUT_GEN = (
+    "первого", "второго", "третьего", "четвёртого", "пятого", "шестого", "седьмого",
+    "восьмого", "девятого", "десятого", "одиннадцатого", "двенадцатого", "тринадцатого",
+    "четырнадцатого", "пятнадцатого", "шестнадцатого", "семнадцатого", "восемнадцатого",
+    "девятнадцатого",
+)
+_ORDINAL_TENS_MASC = ("", "", "двадцатый", "тридцатый", "сороковой", "пятидесятый",
+                       "шестидесятый", "семидесятый", "восьмидесятый", "девяностый")
+_ORDINAL_TENS_MASC_GEN = ("", "", "двадцатого", "тридцатого", "сорокового", "пятидесятого",
+                           "шестидесятого", "семидесятого", "восьмидесятого", "девяностого")
+_ORDINAL_TENS_NEUT = ("", "", "двадцатое", "тридцатое", "сороковое", "пятидесятое",
+                       "шестидесятое", "семидесятое", "восьмидесятое", "девяностое")
+_ORDINAL_TENS_NEUT_GEN = ("", "", "двадцатого", "тридцатого", "сорокового", "пятидесятого",
+                           "шестидесятого", "семидесятого", "восьмидесятого", "девяностого")
+
+
+def ordinal_ru(number: int, feminine: bool = False, genitive: bool = False) -> str:
+    """Порядковое числительное: 25 -> «двадцать пятое» (средний род), «двадцать пятый» (мужской).
+
+    genitive=True даёт родительный падеж: «двадцать пятого».
+    """
+    number = int(number)
+    if number < 20:
+        index = number - 1
+        if feminine:
+            return (_ORDINAL_NEUT_GEN if genitive else _ORDINAL_NEUT)[index]
+        return (_ORDINAL_MASC_GEN if genitive else _ORDINAL_MASC)[index]
+    tens, unit = divmod(number, 10)
+    if feminine:
+        tens_word = (_ORDINAL_TENS_NEUT_GEN if genitive else _ORDINAL_TENS_NEUT)[tens]
+        unit_word = (_ORDINAL_NEUT_GEN if genitive else _ORDINAL_NEUT)[unit - 1]
+    else:
+        tens_word = (_ORDINAL_TENS_MASC_GEN if genitive else _ORDINAL_TENS_MASC)[tens]
+        unit_word = (_ORDINAL_MASC_GEN if genitive else _ORDINAL_MASC)[unit - 1]
+    if not unit:
+        return tens_word
+    return f"{_NUM_TENS[tens]} {unit_word}"
+
+
+def year_in_words(year: int) -> str:
+    """Год словами: 2026 -> «две тысячи двадцать шестого»."""
+    year = int(year)
+    tail = year % 100
+    head = year - tail
+    prefix = ""
+    if head:
+        prefix = number_to_words_ru(head) + " "
+    if not tail:
+        return f"{prefix}года" if prefix else str(year)
+    return prefix + ordinal_ru(tail, genitive=True)
+
+
+def date_in_words(day: int, month_name: str, year: int) -> str:
+    """«25 декабря 2026» -> «двадцать пятого декабря две тысячи двадцать шестого»."""
+    return f"{ordinal_ru(day, feminine=True, genitive=True)} {month_name} {year_in_words(year)}"
+
+
+_HOUR_FORMS = ("час", "часа", "часов")
+_MINUTE_FORMS = ("минута", "минуты", "минут")
+_SECOND_FORMS = ("секунда", "секунды", "секунд")
+_CLOCK_RE = re.compile(r"\b(\d{1,2}):(\d{2})(?::(\d{2}))?\b")
+_NUMBER_RE = re.compile(r"\d+(?:[.,]\d+)?")
+
+
+def _count_with_form(number: int, forms, feminine: bool = False) -> str:
+    """«2 минуты», «21 минута»: числительное и существительное согласованы."""
+    words = _with_gender(number_to_words_ru(number), number, feminine)
+    return f"{words} {_plural_form(number, forms)}"
+
+
+def _clock_to_words(match) -> str:
+    """«14:32» -> «четырнадцать часов тридцать две минуты»."""
+    hours = int(match.group(1))
+    minutes = int(match.group(2))
+    seconds = int(match.group(3)) if match.group(3) else None
+    parts = [_count_with_form(hours, _HOUR_FORMS)]
+    if minutes:
+        parts.append(_count_with_form(minutes, _MINUTE_FORMS, feminine=True))
+    elif seconds is not None:
+        parts.append("ровно")
+    if seconds:
+        parts.append(_count_with_form(seconds, _SECOND_FORMS, feminine=True))
+    return " ".join(parts)
+
+
+def _number_to_words(match) -> str:
+    raw = match.group(0)
+    if "." in raw or "," in raw:
+        whole, _, fraction = raw.replace(",", ".").partition(".")
+        return f"{number_to_words_ru(int(whole))}, {number_to_words_ru(int(fraction))}"
+    return number_to_words_ru(int(raw))
+
+
+def prepare_silero_text(text: str) -> str:
+    """Текст для русской модели Silero: латиница транслитерируется, цифры читаются словами.
+
+    Модель Silero ru не умеет читать латинские слова и путает цифры («2024» -> «двадцать ноль
+    двадцать четыре»), поэтому голос получает уже готовый русский текст.
+    """
+    prepared = prepare_tts_text(text)
+    prepared = _CLOCK_RE.sub(_clock_to_words, prepared)
+    return _NUMBER_RE.sub(_number_to_words, prepared)
+
+
+def clock_in_words(hour: int, minute: int) -> str:
+    """«14:32» -> «14 часов 32 минуты» словами: так время читается вслух."""
+    hour = int(hour)
+    minute = int(minute)
+    if not minute and hour in (0, 12):
+        return "полночь" if hour == 0 else "полдень"
+    parts = [_count_with_form(hour, _HOUR_FORMS)]
+    if minute:
+        parts.append(_count_with_form(minute, _MINUTE_FORMS, feminine=True))
+    return " ".join(parts)
+
+
 def _is_speakable(text: str) -> bool:
     return bool(_WORDCHAR_RE.search(text))
 
@@ -456,15 +691,26 @@ class VoiceManager:
                 pythoncom.CoInitialize()
                 initialized = True
             if profile in SELECTABLE_VOICES and settings.get('offline_tts', False):
-                try:
-                    from assistant import silero
-                    pcm, rate, channels = silero.synthesize(text, voice_profile(profile)['speaker'])
+                # Silero ru читает только русский текст: латиница транслитерируется,
+                # цифры переводятся в слова. Без этого «YouTube» и «2024» звучали неверно.
+                prepared = prepare_silero_text(text)
+                plain = re.sub(r"\s+", " ", re.sub(r"[^\w\s]", " ", prepared)).strip()
+                simple = re.sub(r"\s+", " ", re.sub(r"[^0-9A-Za-zА-Яа-яЁё\s,.!?-]", " ", prepared)).strip()
+                candidates = []
+                for extra in (prepared, plain, simple, text):
+                    if extra and extra not in candidates:
+                        candidates.append(extra)
+                for payload in candidates:
+                    try:
+                        from assistant import silero
+                        pcm, rate, channels = silero.synthesize(payload, voice_profile(profile)['speaker'])
+                    except Exception as e:
+                        print(f'⚠️ Silero недоступен, использую SAPI: {e}')
+                        continue
                     if pcm:
                         if not stopped.is_set():
                             self._play_pcm(pcm, rate, channels, stopped)
                         return
-                except Exception as e:
-                    print(f'⚠️ Silero недоступен, использую SAPI: {e}')
             if profile in SELECTABLE_VOICES or profile == 'pavel':
                 try:
                     pcm, rate, channels = self._synthesize_jarvis_pcm(
