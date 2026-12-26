@@ -120,8 +120,10 @@ class DeterministicWebRoutes(unittest.TestCase):
 
     def test_local_command_does_not_reach_ai(self):
         from assistant import brain
-        with patch.object(brain, "get_response", side_effect=AssertionError("ИИ не должен вызываться")):
-            answer = brain.route_command("сделай громче")
+        from assistant import commands
+        with patch.object(commands, "volume_up", return_value=True):
+            with patch.object(brain, "get_response", side_effect=AssertionError("ИИ не должен вызываться")):
+                answer = brain.route_command("сделай громче")
         self.assertIsNotNone(answer)
 
 
@@ -245,9 +247,11 @@ class SpeedImprovements(unittest.TestCase):
 class Version(unittest.TestCase):
     """Версия релиза."""
 
-    def test_version_is_132(self):
+    def test_version_is_not_older_than_132(self):
         import app_version
-        self.assertEqual(app_version.__version__, "1.3.2")
+
+        parts = tuple(int(item) for item in app_version.__version__.split("."))
+        self.assertGreaterEqual(parts, (1, 3, 2))
 
 
 if __name__ == "__main__":

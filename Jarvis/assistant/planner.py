@@ -232,6 +232,8 @@ complete_task = отметить существующее задание вып�
 «сделал X», «задание X готово» = complete_task. «его/её» = последнее приложение из контекста, если оно известно.
 Таймер: укоротить/убрать = отрицательный delta в секундах; продлить/добавить = положительный delta.
 «поставь на паузу» = pause_timer, «продолжи» = resume_timer, если речь о таймере. Для новой длительности set_timer.
+Громкость: mode = up (громче), down (тише), mute, unmute, set (поставить уровень), add (прибавить), sub (убавить).
+Для set/add/sub проценты клади в target числом: «громкость 39%» → mode=set, target=39; «прибавь 20%» → mode=add, target=20.
 Если объект неясен — clarify с target-вопросом. Не выдумывай объекты, пути, факты и действия. Если это не команда — actions:[].'''
 
 
@@ -321,6 +323,37 @@ def task_match(query, tasks, settings):
     return chosen if isinstance(chosen, str) and chosen in {item['id'] for item in options} else None
 
 
+_VOLUME_MODES = ('up', 'down', 'mute', 'unmute', 'set', 'add', 'sub')
+
+
+def _volume_mode(action):
+    """Действие громкости из плана.
+
+    Если модель написала только проценты («39%»), это считается точной установкой.
+    """
+    mode = str(action.mode or '').strip().lower()
+    if mode in _VOLUME_MODES:
+        return mode
+    target = str(action.target or '').strip().lower()
+    if target in _VOLUME_MODES:
+        return target
+    if re.search(r'\d', target) or isinstance(action.delta, int):
+        return 'set'
+    return 'up'
+
+
+def _volume_percent(action):
+    """Проценты громкости из плана: target или delta, если это число."""
+    for value in (action.target, action.delta):
+        if isinstance(value, int) and not isinstance(value, bool):
+            return max(0, min(100, value))
+        if isinstance(value, str):
+            match = re.search(r'-?\d{1,3}', value)
+            if match:
+                return max(0, min(100, int(match.group())))
+    return None
+
+
 def execute(actions):
     """Выполняет план по порядку; повторяющиеся действия не объединяются."""
     from assistant import commands, tools
@@ -374,7 +407,9 @@ def execute(actions):
             elif name == 'media':
                 result = tools.tool_media_control(action.mode or target)
             elif name == 'volume':
-                result = tools.tool_volume_control(action.mode or target)
+                result = tools.tool_volume_control(
+                    _volume_mode(action), _volume_percent(action)
+                )
             elif name == 'weather':
                 result = tools.tool_get_weather(target)
             elif name == 'system_info':

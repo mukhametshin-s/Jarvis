@@ -1730,6 +1730,12 @@ def music_previous():
 
 def volume_up():
 
+    """Один шаг громче. Сначала точный API, при неудаче — клавиша Windows."""
+
+    from assistant import audio_volume
+
+    if audio_volume.step_volume(True):
+        return True
     return press_key(
         VK_VOLUME_UP
     )
@@ -1737,6 +1743,12 @@ def volume_up():
 
 def volume_down():
 
+    """Один шаг тише. Сначала точный API, при неудаче — клавиша Windows."""
+
+    from assistant import audio_volume
+
+    if audio_volume.step_volume(False):
+        return True
     return press_key(
         VK_VOLUME_DOWN
     )
@@ -1744,6 +1756,12 @@ def volume_down():
 
 def volume_mute():
 
+    """Заглушает звук. Сначала точный API, при неудаче — клавиша Windows."""
+
+    from assistant import audio_volume
+
+    if audio_volume.set_muted(True):
+        return True
     return press_key(
         VK_VOLUME_MUTE
     )
@@ -1753,6 +1771,10 @@ def volume_unmute():
 
     """Снимает заглушение: в Windows клавиша «громче» включает звук, если он был выключен."""
 
+    from assistant import audio_volume
+
+    if audio_volume.set_muted(False):
+        return True
     return press_key(
         VK_VOLUME_UP
     )
@@ -1794,25 +1816,145 @@ _VOLUME_UNMUTE_RE = re.compile(
     rf")$"
 )
 
+# Проценты: «поставь громкость до значения 39%», «прибавь громкость на 20%».
+_VOLUME_VALUE = r"(?P<value>\d{1,3})"
+_VOLUME_PERCENT = r"\s*(?:%|процент\w*|процентами?)"
+_VOLUME_SET_RE = re.compile(
+    rf"^(?:поставь|поставить|установи|установить|выставь|выставить|задай|задать|"
+    rf"сделай|сделать)\s+{_VOLUME_NOUN}\s*(?:до\s+значения|до|на|в|равную|равно)?\s*"
+    rf"{_VOLUME_VALUE}{_VOLUME_PERCENT}?$"
+)
+_VOLUME_SET_BARE_RE = re.compile(
+    rf"^{_VOLUME_NOUN}\s*(?:до\s+значения|=|:|равна)?\s*{_VOLUME_VALUE}{_VOLUME_PERCENT}?$"
+)
+_VOLUME_MAX_RE = re.compile(
+    rf"^(?:(?:поставь|установи|выставь|сделай)\s+)?{_VOLUME_NOUN}\s*(?:на\s+)?"
+    rf"(?:максимум|максимальн\w*|100\s*%)$"
+)
+_VOLUME_MIN_RE = re.compile(
+    rf"^(?:(?:поставь|установи|выставь|сделай)\s+)?{_VOLUME_NOUN}\s*(?:на\s+|в\s+|до\s+)?"
+    rf"(?:ноль|нуль|минимум|минимальн\w*|0\s*%)$"
+)
+# «какая сейчас громкость?» — вопрос про текущий уровень.
+_VOLUME_GET_RE = re.compile(
+    rf"^(?:какая\s+|какой\s+|сколько\s+)(?:текущий\s+|сейчас\s+)?(?:уровень\s+)?"
+    rf"{_VOLUME_NOUN}\s*(?:сейчас\s+)?(?:на\s+компьютере\s*)?$"
+)
+_VOLUME_ADD_RE = re.compile(
+    rf"^(?:"
+    rf"(?:прибавь|прибавить|добавь|добавить|увеличь|увеличить)\s+(?:{_VOLUME_NOUN}\s*)?"
+    rf"(?:на|к|до)?\s*"
+    rf"|(?:сделай|поставь)\s+{_VOLUME_NOUN}\s+больше\s+на\s+"
+    rf")"
+    rf"{_VOLUME_VALUE}{_VOLUME_PERCENT}?"
+    rf"(?:\s+(?:к\s+)?{_VOLUME_NOUN})?$"
+)
+_VOLUME_SUB_RE = re.compile(
+    rf"^(?:"
+    rf"(?:убавь|убавить|уменьши|уменьшить|снизь|снизить|вычти|вычесть|отними)\s+"
+    rf"(?:{_VOLUME_NOUN}\s*)?(?:на|к|до)?\s*"
+    rf"|(?:сделай|поставь)\s+{_VOLUME_NOUN}\s+меньше\s+на\s+"
+    rf")"
+    rf"{_VOLUME_VALUE}{_VOLUME_PERCENT}?"
+    rf"(?:\s+(?:из\s+)?{_VOLUME_NOUN})?$"
+)
 
-def volume_action(text):
-    """Действие с громкостью: 'up', 'down', 'mute', 'unmute' или None.
 
-    Понимает и «сделай громче», и «увеличь громкость на компьютере», и «включи звук».
+def volume_command(text):
+    """Разбор команды громкости: (действие, проценты) или None.
+
+    Действия: 'set' (поставить уровень), 'add' (прибавить), 'sub' (убавить),
+    'up', 'down', 'mute', 'unmute'. Проценты равны 0, если их не назвали.
     """
     phrase = " ".join(str(text or "").lower().replace("ё", "е").split())
     if not phrase:
         return None
     phrase = _VOLUME_PLACE_RE.sub(" ", phrase).strip()
-    if _VOLUME_MUTE_RE.match(phrase):
-        return "mute"
-    if _VOLUME_UNMUTE_RE.match(phrase):
-        return "unmute"
+
+    for pattern, action in ((_VOLUME_MUTE_RE, "mute"), (_VOLUME_UNMUTE_RE, "unmute")):
+        if pattern.match(phrase):
+            return action, 0
+
+    for pattern, action in ((_VOLUME_SET_RE, "set"), (_VOLUME_SET_BARE_RE, "set")):
+        match = pattern.match(phrase)
+        if match:
+            return action, _percent_of(match)
+
+    if _VOLUME_MAX_RE.match(phrase):
+        return "set", 100
+    if _VOLUME_MIN_RE.match(phrase):
+        return "set", 0
+    if _VOLUME_GET_RE.match(phrase):
+        return "get", 0
+
+    match = _VOLUME_ADD_RE.match(phrase)
+    if match:
+        return "add", _percent_of(match)
+    match = _VOLUME_SUB_RE.match(phrase)
+    if match:
+        return "sub", _percent_of(match)
+
     if _VOLUME_UP_RE.match(phrase):
-        return "up"
+        return "up", 0
     if _VOLUME_DOWN_RE.match(phrase):
-        return "down"
+        return "down", 0
     return None
+
+
+def _percent_of(match):
+    """Проценты из совпадения команды (0, если число не названо)."""
+    try:
+        return max(0, min(100, int(match.group("value"))))
+    except (TypeError, ValueError, IndexError):
+        return 0
+
+
+def volume_action(text):
+    """Действие с громкостью без процентов: 'up', 'down', 'mute', 'unmute' или None.
+
+    Понимает и «сделай громче», и «увеличь громкость на компьютере», и «включи звук».
+    """
+    request = volume_command(text)
+    if not request:
+        return None
+    action, _ = request
+    return action if action in ("up", "down", "mute", "unmute") else None
+
+
+def volume_level():
+    """Текущий уровень громкости в процентах (None — недоступно)."""
+    from assistant import audio_volume
+
+    return audio_volume.get_volume_percent()
+
+
+def volume_set(percent):
+    """Ставит громкость в процентах. Возвращает (получилось, фактический уровень)."""
+    from assistant import audio_volume
+
+    percent = max(0, min(100, int(percent)))
+    actual = audio_volume.apply_volume(percent)
+    if actual is None:
+        return False, None
+    return True, actual
+
+
+def volume_change(delta):
+    """Меняет громкость на N процентов.
+
+    Возвращает (получилось, фактический уровень, реально сдвинутое число пунктов).
+    Реальный сдвиг может отличаться от запрошенного: у 100% больше некуда расти.
+    """
+    from assistant import audio_volume
+
+    current = audio_volume.get_volume_percent()
+    if current is None:
+        return False, None, 0
+    target = max(0, min(100, current + int(delta)))
+    actual = audio_volume.apply_volume(target)
+    if actual is None:
+        return False, None, 0
+    return True, actual, actual - current
 
 
 # =========================================================
@@ -4773,31 +4915,71 @@ def handle_command(text):
             return "Переключаю на предыдущий трек."
         return "Не удалось переключить трек."
 
-    volume_command = volume_action(text)
+    volume_request = volume_command(text)
 
-    if volume_command == "up":
+    if volume_request:
 
-        if volume_up():
-            return "Делаю громче."
-        return "Не удалось изменить громкость."
+        action, percent = volume_request
 
-    if volume_command == "down":
+        if action == "set":
 
-        if volume_down():
-            return "Делаю тише."
-        return "Не удалось изменить громкость."
+            done, level = volume_set(percent)
 
-    if volume_command == "mute":
+            if done:
+                return f"Громкость {level}%."
 
-        if volume_mute():
-            return "Выключаю звук."
-        return "Не удалось изменить громкость."
+            return "Не удалось изменить громкость."
 
-    if volume_command == "unmute":
+        if action == "add":
 
-        if volume_unmute():
-            return "Включаю звук."
-        return "Не удалось изменить громкость."
+            done, level, moved = volume_change(percent)
+
+            if done:
+                return f"Громкость увеличена на {abs(moved)}% — теперь {level}%."
+
+            return "Не удалось изменить громкость."
+
+        if action == "sub":
+
+            done, level, moved = volume_change(-percent)
+
+            if done:
+                return f"Громкость уменьшена на {abs(moved)}% — теперь {level}%."
+
+            return "Не удалось изменить громкость."
+
+        if action == "get":
+
+            level = volume_level()
+
+            if level is None:
+                return "Не удалось определить текущую громкость."
+
+            return f"Громкость {level}%."
+
+        if action == "up":
+
+            if volume_up():
+                return "Делаю громче."
+            return "Не удалось изменить громкость."
+
+        if action == "down":
+
+            if volume_down():
+                return "Делаю тише."
+            return "Не удалось изменить громкость."
+
+        if action == "mute":
+
+            if volume_mute():
+                return "Выключаю звук."
+            return "Не удалось изменить громкость."
+
+        if action == "unmute":
+
+            if volume_unmute():
+                return "Включаю звук."
+            return "Не удалось изменить громкость."
 
     # =====================================================
     # КАЛЬКУЛЯТОР

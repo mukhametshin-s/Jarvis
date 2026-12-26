@@ -33,8 +33,10 @@ from assistant.commands import (
     resolve_website_url,
     format_duration,
     start_timer,
+    volume_change,
     volume_down,
     volume_mute,
+    volume_set,
     volume_unmute,
     volume_up,
     youtube_search as internal_youtube_search,
@@ -305,11 +307,14 @@ def tool_media_control(action: str) -> str:
         return f"Ошибка управления мультимедиа: {str(e)}"
 
 
-def tool_volume_control(action: str) -> str:
+def tool_volume_control(action: str, percent: int = None) -> str:
     """
     Управляет системной громкостью звука на компьютере.
     Параметр action: 'up' (сделать громче), 'down' (сделать тише),
-    'mute' (выключить звук), 'unmute' (включить звук).
+    'mute' (выключить звук), 'unmute' (включить звук),
+    'set' (поставить уровень в процентах), 'add' (прибавить проценты),
+    'sub' (убавить проценты).
+    Параметр percent: число процентов для set/add/sub (0–100).
     """
     try:
         action = str(action if action is not None else "").lower().strip()
@@ -329,9 +334,43 @@ def tool_volume_control(action: str) -> str:
             if volume_unmute():
                 return "Звук включён."
             return "Не удалось включить звук."
+        if action in ["set", "установить", "поставить", "положь"]:
+            value = _volume_number(percent)
+            if value is None:
+                return "Не указан процент громкости."
+            done, level = volume_set(value)
+            if done:
+                return f"Громкость {level}%."
+            return "Не удалось изменить громкость."
+        if action in ["add", "прибавить_на", "увеличить_на"]:
+            value = _volume_number(percent)
+            if value is None:
+                return "Не указан процент громкости."
+            done, level, moved = volume_change(value)
+            if done:
+                return f"Громкость увеличена на {abs(moved)}% — теперь {level}%."
+            return "Не удалось изменить громкость."
+        if action in ["sub", "убавить_на", "уменьшить_на"]:
+            value = _volume_number(percent)
+            if value is None:
+                return "Не указан процент громкости."
+            done, level, moved = volume_change(-value)
+            if done:
+                return f"Громкость уменьшена на {abs(moved)}% — теперь {level}%."
+            return "Не удалось изменить громкость."
         return f"Неизвестная команда громкости: {action}"
     except Exception as e:
         return f"Ошибка управления громкостью: {str(e)}"
+
+
+def _volume_number(percent):
+    """Процент из аргумента инструмента (None, если число не задано)."""
+    if percent is None or isinstance(percent, bool):
+        return None
+    try:
+        return max(0, min(100, int(percent)))
+    except (TypeError, ValueError):
+        return None
 
 
 def tool_take_screenshot() -> str:
@@ -576,7 +615,9 @@ TOOL_DISPATCHER = {
     "tool_open_youtube": lambda args: tool_open_youtube(args.get("query", "")),
     "tool_open_music": lambda args: tool_open_music(),
     "tool_media_control": lambda args: tool_media_control(args.get("action", "")),
-    "tool_volume_control": lambda args: tool_volume_control(args.get("action", "")),
+    "tool_volume_control": lambda args: tool_volume_control(
+        args.get("action", ""), args.get("percent")
+    ),
     "tool_take_screenshot": lambda args: tool_take_screenshot(),
     "tool_open_screenshot": lambda args: tool_open_screenshot(),
     "tool_set_timer": lambda args: tool_set_timer(args.get("seconds", 60), args.get("label", "")),
@@ -728,10 +769,23 @@ OPENAI_TOOLS_SCHEMA = [
         "type": "function",
         "function": {
             "name": "tool_volume_control",
-            "description": "Управление громкостью звука: 'up', 'down', 'mute', 'unmute'.",
+            "description": (
+                "Управление громкостью звука: 'up' (громче), 'down' (тише), 'mute' (выключить звук), "
+                "'unmute' (включить звук), 'set' (поставить уровень в процентах), "
+                "'add' (прибавить проценты), 'sub' (убавить проценты)."
+            ),
             "parameters": {
                 "type": "object",
-                "properties": {"action": {"type": "string", "enum": ["up", "down", "mute", "unmute"]}},
+                "properties": {
+                    "action": {
+                        "type": "string",
+                        "enum": ["up", "down", "mute", "unmute", "set", "add", "sub"],
+                    },
+                    "percent": {
+                        "type": "integer",
+                        "description": "Проценты громкости (0–100) для set, add и sub.",
+                    },
+                },
                 "required": ["action"],
             },
         },
