@@ -3665,6 +3665,13 @@ def make_screenshot():
     saved = False
 
     try:
+        # Статический импорт: без него PyInstaller не включал PIL.ImageGrab в сборку,
+        # и снимок экрана в Jarvis.exe не работал.
+        _pil_imagegrab()
+    except Exception:
+        pass
+
+    try:
 
         image = ImageGrab.grab()
 
@@ -3680,20 +3687,6 @@ def make_screenshot():
             "Ошибка захвата экрана:",
             error
         )
-
-        try:
-            # Обычный импорт: в собранном Jarvis.exe модуль лежит внутри пакета,
-            # и lazy-прокси иногда не до него добирается.
-            _pil_imagegrab().grab().save(path)
-
-            saved = bool(path.exists() and path.stat().st_size > 0)
-
-        except Exception as error:
-
-            print(
-                "Ошибка захвата экрана (PIL):",
-                error
-            )
 
     if not saved:
         # PIL не справился: снимаем средствами Windows.
