@@ -417,9 +417,9 @@ class PlannerVolume(unittest.TestCase):
 class Version(unittest.TestCase):
     """Версия релиза."""
 
-    def test_version_is_133(self):
+    def test_version_is_at_least_133(self):
         import app_version
-        self.assertEqual(app_version.__version__, "1.3.3")
+        self.assertEqual(app_version.__version__, "1.3.4")
 
 
 if __name__ == "__main__":

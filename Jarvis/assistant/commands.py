@@ -1928,6 +1928,25 @@ def volume_level():
     return audio_volume.get_volume_percent()
 
 
+def volume_reason():
+    """Короткая причина, почему громкость не изменилась (пусто — если всё хорошо)."""
+    from assistant import audio_volume
+
+    return (audio_volume.last_error() or "").strip()
+
+
+def volume_error():
+    """Понятная причина, почему громкость не изменилась."""
+    reason = volume_reason()
+    if not reason:
+        return "Не удалось изменить громкость."
+    if "нет устройства вывода" in reason or "не найдено" in reason:
+        return "Не удалось изменить громкость: на компьютере не найдено устройство вывода звука."
+    if "COM" in reason and "не инициализирован" in reason:
+        return "Не удалось изменить громкость: система звука недоступна, Windows не смогла подключиться к ней."
+    return f"Не удалось изменить громкость: {reason}."
+
+
 def volume_set(percent):
     """Ставит громкость в процентах. Возвращает (получилось, фактический уровень)."""
     from assistant import audio_volume
@@ -4928,7 +4947,7 @@ def handle_command(text):
             if done:
                 return f"Громкость {level}%."
 
-            return "Не удалось изменить громкость."
+            return volume_error()
 
         if action == "add":
 
@@ -4937,7 +4956,7 @@ def handle_command(text):
             if done:
                 return f"Громкость увеличена на {abs(moved)}% — теперь {level}%."
 
-            return "Не удалось изменить громкость."
+            return volume_error()
 
         if action == "sub":
 
@@ -4946,14 +4965,14 @@ def handle_command(text):
             if done:
                 return f"Громкость уменьшена на {abs(moved)}% — теперь {level}%."
 
-            return "Не удалось изменить громкость."
+            return volume_error()
 
         if action == "get":
 
             level = volume_level()
 
             if level is None:
-                return "Не удалось определить текущую громкость."
+                return volume_error()
 
             return f"Громкость {level}%."
 
@@ -4961,25 +4980,25 @@ def handle_command(text):
 
             if volume_up():
                 return "Делаю громче."
-            return "Не удалось изменить громкость."
+            return volume_error()
 
         if action == "down":
 
             if volume_down():
                 return "Делаю тише."
-            return "Не удалось изменить громкость."
+            return volume_error()
 
         if action == "mute":
 
             if volume_mute():
                 return "Выключаю звук."
-            return "Не удалось изменить громкость."
+            return volume_error()
 
         if action == "unmute":
 
             if volume_unmute():
                 return "Включаю звук."
-            return "Не удалось изменить громкость."
+            return volume_error()
 
     # =====================================================
     # КАЛЬКУЛЯТОР

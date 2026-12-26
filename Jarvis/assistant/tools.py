@@ -35,6 +35,8 @@ from assistant.commands import (
     start_timer,
     volume_change,
     volume_down,
+    volume_error,
+    volume_reason,
     volume_mute,
     volume_set,
     volume_unmute,
@@ -321,19 +323,19 @@ def tool_volume_control(action: str, percent: int = None) -> str:
         if action in ["up", "громче", "прибавить", "увеличить", "громче_на_компьютере"]:
             if volume_up():
                 return "Громкость увеличена."
-            return "Не удалось увеличить громкость."
+            return _volume_failure("увеличить")
         if action in ["down", "тише", "убавить", "уменьшить"]:
             if volume_down():
                 return "Громкость уменьшена."
-            return "Не удалось уменьшить громкость."
+            return _volume_failure("уменьшить")
         if action in ["mute", "без_звука", "выключить_звук", "мут", "отключить", "выключить"]:
             if volume_mute():
                 return "Звук выключен."
-            return "Не удалось выключить звук."
+            return _volume_failure("выключить")
         if action in ["unmute", "включить", "включить_звук", "включить_громкость", "вернуть_звук"]:
             if volume_unmute():
                 return "Звук включён."
-            return "Не удалось включить звук."
+            return _volume_failure("включить")
         if action in ["set", "установить", "поставить", "положь"]:
             value = _volume_number(percent)
             if value is None:
@@ -341,7 +343,7 @@ def tool_volume_control(action: str, percent: int = None) -> str:
             done, level = volume_set(value)
             if done:
                 return f"Громкость {level}%."
-            return "Не удалось изменить громкость."
+            return volume_error()
         if action in ["add", "прибавить_на", "увеличить_на"]:
             value = _volume_number(percent)
             if value is None:
@@ -349,7 +351,7 @@ def tool_volume_control(action: str, percent: int = None) -> str:
             done, level, moved = volume_change(value)
             if done:
                 return f"Громкость увеличена на {abs(moved)}% — теперь {level}%."
-            return "Не удалось изменить громкость."
+            return volume_error()
         if action in ["sub", "убавить_на", "уменьшить_на"]:
             value = _volume_number(percent)
             if value is None:
@@ -357,10 +359,18 @@ def tool_volume_control(action: str, percent: int = None) -> str:
             done, level, moved = volume_change(-value)
             if done:
                 return f"Громкость уменьшена на {abs(moved)}% — теперь {level}%."
-            return "Не удалось изменить громкость."
+            return volume_error()
         return f"Неизвестная команда громкости: {action}"
     except Exception as e:
         return f"Ошибка управления громкостью: {str(e)}"
+
+
+def _volume_failure(action):
+    """Сообщение о сбое громкости с честной причиной из Windows."""
+    reason = volume_reason()
+    if not reason:
+        return f"Не удалось {action} громкость."
+    return f"Не удалось {action} громкость: {reason}."
 
 
 def _volume_number(percent):

@@ -36,6 +36,73 @@ jobs:
       - run: npm run typecheck
       - run: npm run build
 
+  # Настоящий COM на настоящей Windows: ставим громкость и проверяем,
+  # что уровень получился ровно таким. Без этого проверки на подделках
+  # остаётся риск, что настоящий Windows ведёт себя иначе.
+  volume:
+    runs-on: windows-2022
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          architecture: x64
+      - name: Install test dependencies
+        run: python -m pip install --disable-pip-version-check psutil==7.2.2
+      - name: Install virtual audio device
+        shell: pwsh
+        run: |
+          # На раннерах Windows нет звуковой карты: без неё настоящее
+          # устройство вывода не существует и проверить громкость нечем.
+          Start-Service audiosrv -ErrorAction SilentlyContinue
+          $zip = "$env:RUNNER_TEMP\Scream.zip"
+          Invoke-WebRequest `
+            "https://github.com/duncanthrax/scream/releases/download/3.6/Scream3.6.zip" `
+            -OutFile $zip
+          Expand-Archive -Path $zip -DestinationPath "$env:RUNNER_TEMP\Scream" -Force
+          $cert = (Get-AuthenticodeSignature "$env:RUNNER_TEMP\Scream\Install\driver\Scream.sys").SignerCertificate
+          if ($cert) {
+            $store = [System.Security.Cryptography.X509Certificates.X509Store]::new("TrustedPublisher", "LocalMachine")
+            $store.Open("ReadWrite")
+            $store.Add($cert)
+            $store.Close()
+          }
+          Push-Location "$env:RUNNER_TEMP\Scream\Install\driver"
+          & "$env:RUNNER_TEMP\Scream\Install\helpers\devcon.exe" install Scream.inf "*Scream"
+          Pop-Location
+          # Windows перечисляет устройство не сразу — ждём до минуты.
+          for ($i = 0; $i -lt 30; $i++) {
+            Start-Sleep -Seconds 2
+            $devices = Get-CimInstance Win32_SoundDevice -ErrorAction SilentlyContinue
+            if ($devices) { Write-Host "Audio devices:"; $devices | Format-List | Out-String | Write-Host; break }
+          }
+      - name: Run real Core Audio checks
+        shell: pwsh
+        run: |
+          $env:JARVIS_AUDIO_REPORT = "$env:RUNNER_TEMP\audio-volume-report.json"
+          # Устройство вывода обязательно: без него проверять нечего,
+          # и «зелёный» прогон ничего бы не доказывал.
+          $env:JARVIS_AUDIO_REQUIRE_DEVICE = "1"
+          Push-Location .\Jarvis
+          python -m unittest tests.test_windows_core_audio_real -v
+          $code = $LASTEXITCODE
+          Pop-Location
+          if (Test-Path $env:JARVIS_AUDIO_REPORT) {
+            Write-Host "---- Core Audio diagnostics ----"
+            Get-Content $env:JARVIS_AUDIO_REPORT -Encoding UTF8 | Write-Host
+            Write-Host "---------------------------------"
+          }
+          exit $code
+      - name: Upload Core Audio diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: core-audio-diagnostics
+          path: |
+            ${{ runner.temp }}/audio-volume-report.json
+          if-no-files-found: ignore
+
   package:
     runs-on: windows-2022
     timeout-minutes: 40
@@ -96,7 +163,7 @@ jobs:
           if-no-files-found: error
 
   release:
-    needs: [web, package]
+    needs: [web, package, volume]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions:

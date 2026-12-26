@@ -198,7 +198,7 @@ class TasksRaceRegression(unittest.TestCase):
 class ReleaseWorkflowRegression(unittest.TestCase):
     def test_release_waits_for_web_and_windows_checks(self):
         workflow = (ROOT.parent / '.github' / 'workflows' / 'windows.yml').read_text(encoding='utf-8')
-        self.assertIn('needs: [web, package]', workflow)
+        self.assertIn('needs: [web, package, volume]', workflow)
 
 
 class DialogCancellationRegression(unittest.TestCase):
