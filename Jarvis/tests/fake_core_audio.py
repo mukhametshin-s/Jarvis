@@ -21,6 +21,7 @@ CO_E_NOTINITIALIZED = -2147221008  # 0x800401F0 — COM не инициализ�
 PROTO = getattr(ctypes, "WINFUNCTYPE", ctypes.CFUNCTYPE)
 
 
+
 class GUID(ctypes.Structure):
     _fields_ = [
         ("Data1", ctypes.c_uint32),
@@ -36,6 +37,15 @@ class GUID(ctypes.Structure):
             self.Data1, self.Data2, self.Data3, data4[0:4], data4[4:16],
         )
 
+# Прототип Activate в точности как в Windows SDK (um/mmdeviceapi.h):
+# HRESULT Activate(IMMDevice*, REFIID, DWORD, PROPVARIANT*, void**).
+# this + четыре аргумента. Лишний аргумент здесь означал бы, что в
+# ppInterface уходит указатель на IID, а выходной указатель пуст.
+ACTIVATE_PROTO = PROTO(
+    ctypes.c_int32, ctypes.c_void_p, ctypes.POINTER(GUID), ctypes.c_uint32,
+    ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p),
+)
+
 
 class _Interface(ctypes.Structure):
     """COM-объект: первое поле — указатель на таблицу vtbl."""
@@ -48,13 +58,15 @@ class _Server:
 
     def __init__(self, level=0.45, muted=False, default_device=True,
                  default_roles=(1,), device_count=1, activate_error=S_OK,
-                 create_error=S_OK):
+                 create_error=S_OK, activate_errors=None):
         self.level = level
         self.muted = muted
         self.default_device = default_device
         self.default_roles = tuple(default_roles)   # роли, где есть устройство
         self.device_count = device_count             # сколько устройств в коллекции
         self.activate_error = activate_error
+        # Коды для последовательных вызовов Activate (запасной путь).
+        self.activate_errors = list(activate_errors or [])
         self.create_error = create_error
         self.log = []
         self._keep = []
@@ -223,13 +235,19 @@ class _Server:
         ]
         return self._make_object(entries)
 
-    def make_device(self):
+    def make_device(self, index=0):
         """IMMDevice: Activate — третья ячейка после IUnknown."""
         server = self
 
-        def activate(this, iid, clsctx, params, iid_interface, out):
-            server.log.append(("Activate", iid.contents.key(), iid_interface.contents.key()))
-            if server.activate_error != S_OK:
+        def activate(this, iid, clsctx, params, out):
+            server.log.append(("Activate", iid.contents.key()))
+            # activate_errors — список кодов для последовательных вызовов:
+            # так проверяется запасной путь по другим устройствам.
+            if server.activate_errors:
+                error = server.activate_errors.pop(0)
+                if error != S_OK:
+                    return error
+            elif server.activate_error != S_OK:
                 return server.activate_error
             out[0] = ctypes.c_void_p(server._volume_address)
             return S_OK
@@ -237,9 +255,7 @@ class _Server:
         decoy = self._decoy("IMMDevice")
         entries = self._unknown("IMMDevice") + [
             # 3 Activate
-            (PROTO(ctypes.c_int32, ctypes.c_void_p, ctypes.POINTER(GUID), ctypes.c_uint32,
-                   ctypes.c_void_p, ctypes.POINTER(GUID),
-                   ctypes.POINTER(ctypes.c_void_p)), activate),
+            (ACTIVATE_PROTO, activate),
             # 4 OpenPropertyStore
             (PROTO(ctypes.c_int32, ctypes.c_void_p, ctypes.c_uint32, ctypes.c_void_p), decoy),
             # 5 GetId
@@ -262,7 +278,7 @@ class _Server:
             server.log.append(("Item", index))
             if index >= server.device_count:
                 return E_NOTFOUND
-            out[0] = ctypes.c_void_p(server._device_address)
+            out[0] = ctypes.c_void_p(server._devices[index])
             return S_OK
 
         decoy = self._decoy("IMMDeviceCollection")
@@ -321,7 +337,11 @@ class _Server:
     def build(self):
         """Готовит подделку: возвращает объект с адресами интерфейсов."""
         self._volume_address = self.make_volume()
-        self._device_address = self.make_device()
+        # Каждое устройство в коллекции — отдельный объект, чтобы запасной
+        # путь по устройствам можно было отличить от устройства по умолчанию.
+        count = max(1, self.device_count)
+        self._devices = [self.make_device(index) for index in range(count)]
+        self._device_address = self._devices[0]
         self._collection_address = self.make_collection()
         self._enumerator_address = self.make_enumerator()
         return self

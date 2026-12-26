@@ -27,10 +27,17 @@ REPORT_PATH = os.environ.get("JARVIS_AUDIO_REPORT", "audio-volume-report.json")
 REQUIRE_DEVICE = os.environ.get("JARVIS_AUDIO_REQUIRE_DEVICE") == "1"
 
 
-def _save_report(payload):
+def _probe_path():
+    """Путь для файла разведки устройства (отдельно от основного отчёта)."""
+    base, extension = os.path.splitext(REPORT_PATH)
+    return f"{base}-probe{extension or '.json'}"
+
+
+def _save_report(payload, path=None):
     """Сохраняет отчёт о проверке (в CI он попадёт в артефакты)."""
+    target = path or REPORT_PATH
     try:
-        with open(REPORT_PATH, "w", encoding="utf-8") as handle:
+        with open(target, "w", encoding="utf-8") as handle:
             json.dump(payload, handle, ensure_ascii=False, indent=2)
     except OSError:
         pass
@@ -63,6 +70,105 @@ class WindowsCoreAudioReal(unittest.TestCase):
             payload.update(extra)
         _save_report(payload)
         return payload
+
+    def test_device_probe(self):
+        """Разведка устройства: что именно Windows отвечает на наши вызовы.
+
+        Проверяем устройство напрямую — QueryInterface, GetId, GetState и
+        Activate с разными dwClsCtx. Так видно, врёт ли код или устройство
+        действительно не отдаёт IAudioEndpointVolume.
+        """
+        import ctypes
+        from assistant import audio_volume
+
+        report = {"check": "device_probe", "ok": True, "platform": sys.platform}
+        try:
+            ole32 = ctypes.windll.ole32
+            ole32.CoInitializeEx.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+            ole32.CoInitializeEx.restype = ctypes.c_int32
+            ole32.CoInitializeEx(None, 0x2)
+
+            ole32.CoCreateInstance.argtypes = [
+                ctypes.POINTER(audio_volume._GUID), ctypes.c_void_p, ctypes.c_uint32,
+                ctypes.POINTER(audio_volume._GUID), ctypes.POINTER(ctypes.c_void_p),
+            ]
+            ole32.CoCreateInstance.restype = ctypes.c_int32
+            clsid = audio_volume._guid(audio_volume.CLSID_MMDeviceEnumerator)
+            iid_enum = audio_volume._guid(audio_volume.IID_IMMDeviceEnumerator)
+            enumerator = ctypes.c_void_p()
+            hr = ole32.CoCreateInstance(ctypes.byref(clsid), None, 23,
+                                         ctypes.byref(iid_enum), ctypes.byref(enumerator))
+            if hr != 0 or not enumerator.value:
+                report["error"] = "не удалось создать перечислитель устройств"
+                return
+            report["CoCreateInstance"] = f"0x{hr & 0xFFFFFFFF:08X}"
+
+            device = ctypes.c_void_p()
+            hr = audio_volume._com_call(
+                enumerator, audio_volume.V_ENUM_GET_DEFAULT,
+                [ctypes.c_uint32, ctypes.c_uint32, ctypes.POINTER(ctypes.c_void_p)],
+                ctypes.c_int32, 0, 1, ctypes.byref(device))
+            if hr != 0 or not device.value:
+                report["error"] = "устройство вывода по умолчанию не найдено"
+                return
+            report["GetDefaultAudioEndpoint"] = f"0x{hr & 0xFFFFFFFF:08X}"
+            report["device_found"] = bool(device.value)
+
+            iid_volume = audio_volume._guid(audio_volume.IID_IAudioEndpointVolume)
+
+            # QueryInterface (ячейка 0) — самый простой вызов.
+            queried = ctypes.c_void_p()
+            hr = audio_volume._com_call(
+                device, 0,
+                [ctypes.POINTER(audio_volume._GUID), ctypes.POINTER(ctypes.c_void_p)],
+                ctypes.c_int32, ctypes.byref(iid_volume), ctypes.byref(queried))
+            report["QueryInterface(IAudioEndpointVolume)"] = f"0x{hr & 0xFFFFFFFF:08X}"
+
+            # GetId (ячейка 5) — вернёт строку с идентификатором устройства.
+            text = ctypes.c_wchar_p()
+            hr = audio_volume._com_call(
+                device, 5, [ctypes.POINTER(ctypes.c_wchar_p)], ctypes.c_int32,
+                ctypes.byref(text))
+            report["GetId"] = f"0x{hr & 0xFFFFFFFF:08X}"
+            report["GetId_value"] = text.value if text else None
+
+            # GetState (ячейка 6) — состояние устройства.
+            state = ctypes.c_uint32(0)
+            hr = audio_volume._com_call(
+                device, 6, [ctypes.POINTER(ctypes.c_uint32)], ctypes.c_int32,
+                ctypes.byref(state))
+            report["GetState"] = f"0x{hr & 0xFFFFFFFF:08X}"
+            report["GetState_value"] = state.value
+
+            # Activate с разными dwClsCtx (четыре параметра, как в SDK).
+            for name, ctx in (("CLSCTX_ALL", 23), ("CLSCTX_INPROC_SERVER", 1)):
+                volume = ctypes.c_void_p()
+                hr = audio_volume._com_call(
+                    device, audio_volume.V_DEVICE_ACTIVATE,
+                    [ctypes.POINTER(audio_volume._GUID), ctypes.c_uint32,
+                     ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)],
+                    ctypes.c_int32, ctypes.byref(iid_volume), ctx, None,
+                    ctypes.byref(volume))
+                report[f"Activate({name})"] = f"0x{hr & 0xFFFFFFFF:08X}"
+                report[f"Activate({name})_ptr"] = bool(volume.value)
+
+            # Перечисление активных устройств вывода.
+            collection = ctypes.c_void_p()
+            hr = audio_volume._com_call(
+                enumerator, audio_volume.V_ENUM_ENUM_ENDPOINTS,
+                [ctypes.c_uint32, ctypes.c_uint32, ctypes.POINTER(ctypes.c_void_p)],
+                ctypes.c_int32, 0, 1, ctypes.byref(collection))
+            report["EnumAudioEndpoints(active)"] = f"0x{hr & 0xFFFFFFFF:08X}"
+            if hr == 0 and collection:
+                count = ctypes.c_uint32(0)
+                audio_volume._com_call(
+                    collection, 3, [ctypes.POINTER(ctypes.c_uint32)], ctypes.c_int32,
+                    ctypes.byref(count))
+                report["active_device_count"] = count.value
+        finally:
+            # Отдельный файл: разведка не должна затирать основной отчёт.
+            _save_report(report, _probe_path())
+        print(report)
 
     def test_com_stack_is_healthy(self):
         """Настоящий COM должен работать даже без устройства вывода.

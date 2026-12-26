@@ -61,7 +61,18 @@ class CoreAudioEmulator(unittest.TestCase):
         activate = [item for item in self.server.log if item[0] == "Activate"]
         self.assertEqual(len(activate), 1)
         self.assertEqual(activate[0][1], "{5cdf2c82-841e-4546-9722-0cf74078229a}")
-        self.assertEqual(activate[0][2], "{5cdf2c82-841e-4546-9722-0cf74078229a}")
+
+    def test_activate_uses_sdk_signature(self):
+        """Activate вызывается ровно с четырьмя параметрами, как в SDK.
+
+        Лишний параметр отправлял в ppInterface указатель на IID, выходной
+        указатель не заполнялся, и настоящий Windows отвечал E_NOINTERFACE.
+        """
+        import threading
+        from assistant import audio_volume
+        self.audio_volume._state = threading.local()
+        with self._patch_windll():
+            self.assertEqual(self.audio_volume.apply_volume(39), 39)
 
     def test_creates_device_enumerator(self):
         with self._patch_windll():
@@ -163,6 +174,29 @@ class CoreAudioEmulator(unittest.TestCase):
         with self._patch_windll():
             self.assertIsNone(self.audio_volume.get_volume_percent())
         self.assertIn("0x80004002", self.audio_volume.last_error())
+
+    def test_falls_back_to_another_device(self):
+        """Если устройство по умолчанию не отдало интерфейс, берём другое."""
+        self.server.activate_errors = [fake_core_audio.E_NOINTERFACE]
+        self.server.device_count = 2
+        self.server.build()
+        self.windll = fake_core_audio.FakeWindll(self.server)
+        with self._patch_windll():
+            level = self.audio_volume.apply_volume(39)
+        self.assertEqual(level, 39)
+
+    def test_activate_signature_matches_sdk(self):
+        """Activate должен вызываться с четырьмя параметрами, как в SDK.
+
+        Пять параметров отправляли в ppInterface указатель на IID: выходной
+        указатель не заполнялся, и настоящий Windows отвечал E_NOINTERFACE.
+        """
+        import inspect
+        from assistant import audio_volume
+        source = inspect.getsource(audio_volume._activate_volume)
+        self.assertIn("ctypes.byref(volume)", source)
+        # Ровно четыре аргумента после this: iid, dwClsCtx, params, ppv.
+        self.assertNotIn("ctypes.byref(iid_volume), ctypes.byref(volume)", source)
 
     def test_new_thread_initializes_com_again(self):
         """Поток без своего COM-инициализирования должен получить своё.

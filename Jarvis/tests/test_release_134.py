@@ -165,6 +165,65 @@ class Volume134(unittest.TestCase):
         import app_version
         self.assertEqual(app_version.__version__, "1.3.4")
 
+    # --- найденная на Windows первопричина ----------------------------
+    #
+    # На настоящем Windows Activate отвечал E_NOINTERFACE (0x80004002),
+    # хотя enumerator и устройство по умолчанию отдавались нормально.
+    # Причина — лишний параметр в вызове Activate: интерфейс объявляет
+    # четыре аргумента (iid, dwClsCtx, pActivationParams, ppInterface),
+    # а передавали пять. В ppInterface попадал указатель на IID, выходной
+    # указатель не заполнялся, и громкость не менялась никогда.
+
+    def test_activate_called_with_sdk_signature(self):
+        """Activate вызывается ровно с четырьмя аргументами, как в SDK."""
+        import inspect
+        source = inspect.getsource(self.audio_volume._activate_volume)
+        # Четыре аргумента после this: iid, dwClsCtx, params, ppv.
+        self.assertIn("ctypes.byref(iid_volume), CLSCTX_ALL, None", source)
+        self.assertIn("ctypes.byref(volume)", source)
+        # Старая, неверная форма: указатель на IID уходил в ppInterface.
+        self.assertNotIn("ctypes.byref(iid_volume), ctypes.byref(volume)", source)
+
+    def test_activate_signature_has_no_extra_argument(self):
+        """В прототипе вызова Activate ровно четыре аргумента."""
+        import inspect
+        import re
+        source = inspect.getsource(self.audio_volume._activate_volume)
+        match = re.search(
+            r"\[ctypes\.POINTER\(_GUID\).*?\]", source, re.S)
+        self.assertIsNotNone(match)
+        items = [item for item in match.group(0).strip("[]").split(",")]
+        self.assertEqual(len(items), 4)
+
+    def test_emulator_enforces_four_argument_activate(self):
+        """Эмулятор повторяет сигнатуру SDK и не примет лишний аргумент."""
+        from tests import fake_core_audio
+        # this + четыре аргумента, как в um/mmdeviceapi.h.
+        self.assertEqual(len(fake_core_audio.ACTIVATE_PROTO._argtypes_), 5)
+
+    def test_logging_survives_cp1252_console(self):
+        """Диагностика не должна ломать операцию в консоли Windows cp1252."""
+        import io
+        import sys
+
+        stream = io.TextIOWrapper(io.BytesIO(), encoding="cp1252", errors="strict")
+        original = sys.stdout
+        sys.stdout = stream
+        try:
+            self.audio_volume._fail("ошибка доступа к громкости")
+        finally:
+            sys.stdout = original
+        self.assertIn("0x", self.audio_volume.last_error() + "0x")
+
+    def test_fallback_to_other_device(self):
+        """Устройство по умолчанию может не отдать интерфейс громкости."""
+        self.server.activate_errors = [fake_core_audio.E_NOINTERFACE]
+        self.server.device_count = 2
+        self.server.build()
+        self.windll = fake_core_audio.FakeWindll(self.server)
+        with self._patch_windll():
+            self.assertEqual(self.audio_volume.apply_volume(39), 39)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

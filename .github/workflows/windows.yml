@@ -93,6 +93,12 @@ jobs:
             Get-Content $env:JARVIS_AUDIO_REPORT -Encoding UTF8 | Write-Host
             Write-Host "---------------------------------"
           }
+          $probe = $env:JARVIS_AUDIO_REPORT -replace '\.json$', '-probe.json'
+          if (Test-Path $probe) {
+            Write-Host "---- Device probe ----"
+            Get-Content $probe -Encoding UTF8 | Write-Host
+            Write-Host "---------------------"
+          }
           exit $code
       - name: Upload Core Audio diagnostics
         if: always()
@@ -100,7 +106,7 @@ jobs:
         with:
           name: core-audio-diagnostics
           path: |
-            ${{ runner.temp }}/audio-volume-report.json
+            ${{ runner.temp }}/audio-volume-report*.json
           if-no-files-found: ignore
 
   package:

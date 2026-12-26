@@ -128,10 +128,26 @@ def _hr_text(code):
     return f"0x{value:08X}"
 
 
+def _log(message):
+    """Пишет в журнал так, чтобы вывод не сломал саму операцию.
+
+    Консоль Windows по умолчанию cp1252 и не печатает кириллицу: обычный
+    print с русским текстом там падает с UnicodeEncodeError. Диагностика
+    не должна ломать то, что она диагностирует.
+    """
+    try:
+        print("Громкость:", message)
+    except Exception:
+        try:
+            print("Volume:", message.encode("ascii", "replace").decode("ascii"))
+        except Exception:
+            pass
+
+
 def _fail(reason):
     """Запоминает причину неудачи и возвращает её же."""
     _state.error = reason
-    print("Громкость:", reason)
+    _log(reason)
     return reason
 
 
@@ -161,7 +177,7 @@ def _com_ready():
     if hr not in (S_OK, S_FALSE, RPC_E_CHANGED_MODE):
         # Не повод отказываться: COM могли инициализировать раньше (например,
         # pywin32). Пробуем работать и смотрим на HRESULT дальше.
-        print(f"Громкость: COM инициализирован с кодом {_hr_text(hr)}, продолжаем")
+        _log(f"COM инициализирован с кодом {_hr_text(hr)}, продолжаем")
     _state.com_ready = True
     return True
 
@@ -250,16 +266,42 @@ def _default_device():
         _release(enumerator)
 
 
+def _activate_volume(device):
+    """IAudioEndpointVolume устройства. None — Activate не удался."""
+    volume = ctypes.c_void_p()
+    iid_volume = _guid(IID_IAudioEndpointVolume)
+    # Activate(iid, dwClsCtx, pActivationParams, ppInterface) — ровно
+    # четыре параметра, как в Windows SDK (um/mmdeviceapi.h).
+    # Лишний параметр означал бы, что в ppInterface попадал указатель
+    # на IID, а выходной указатель не заполнялся вовсе: Windows отвечала
+    # бы E_NOINTERFACE, и громкость не менялась бы.
+    hr = _com_call(
+        device, V_DEVICE_ACTIVATE,
+        [ctypes.POINTER(_GUID), ctypes.c_uint32, ctypes.c_void_p,
+         ctypes.POINTER(ctypes.c_void_p)],
+        ctypes.c_int32, ctypes.byref(iid_volume), CLSCTX_ALL, None,
+        ctypes.byref(volume),
+    )
+    _step("Activate(IAudioEndpointVolume)", hr)
+    if hr != S_OK or not volume:
+        return None, hr
+    return volume, hr
+
+
 def _endpoint_volume():
     """IAudioEndpointVolume системного устройства вывода. None — доступа нет."""
     if not _com_ready():
         return None
     device = _default_device()
+    # Все устройства, которые мы держим, — их нужно отпустить в конце.
+    owned = []
+    if device:
+        owned.append(device)
     if not device:
         # Причина с кодом ошибки уже записана; запоминаем её, чтобы
         # запасной путь не затёрл диагностику.
         reason = _last_error()
-        # Запасной путь: берём первое активное устройство вывода.
+        # Запасной путь: берём активные устройства вывода.
         devices = _enumerate_render_devices()
         if not devices:
             if reason:
@@ -268,27 +310,29 @@ def _endpoint_volume():
                 _fail("на компьютере нет устройства вывода звука")
             return None
         device = devices[0]
+        owned.extend(devices)
     try:
-        volume = ctypes.c_void_p()
-        iid_volume = _guid(IID_IAudioEndpointVolume)
-        # Activate(iid, dwClsCtx, pActivationParams, iidInterface, ppInterface)
-        hr = _com_call(
-            device, V_DEVICE_ACTIVATE,
-            [ctypes.POINTER(_GUID), ctypes.c_uint32, ctypes.c_void_p,
-             ctypes.POINTER(_GUID), ctypes.POINTER(ctypes.c_void_p)],
-            ctypes.c_int32, ctypes.byref(iid_volume), CLSCTX_ALL, None,
-            ctypes.byref(iid_volume), ctypes.byref(volume),
-        )
-        _step("Activate(IAudioEndpointVolume)", hr)
-        if hr != S_OK or not volume:
-            _fail(f"не удалось получить доступ к громкости (код {_hr_text(hr)})")
-            return None
-        return volume
+        volume, hr = _activate_volume(device)
+        if volume:
+            return volume
+        # Устройство по умолчанию не отдало интерфейс громкости: пробуем
+        # остальные активные устройства вывода, прежде чем сдаваться.
+        first_error = hr
+        for candidate in _enumerate_render_devices():
+            if candidate.value == device.value:
+                continue
+            owned.append(candidate)
+            volume, hr = _activate_volume(candidate)
+            if volume:
+                return volume
+        _fail(f"не удалось получить доступ к громкости (код {_hr_text(first_error)})")
+        return None
     except Exception as error:
         _fail(f"ошибка доступа к громкости: {error}")
         return None
     finally:
-        _release(device)
+        for item in owned:
+            _release(item)
 
 
 def get_volume_scalar():
