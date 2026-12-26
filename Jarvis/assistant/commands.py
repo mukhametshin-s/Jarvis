@@ -27,6 +27,18 @@ from assistant.lazy import LazyModule
 
 ImageGrab = LazyModule('PIL.ImageGrab')
 
+
+def _pil_imagegrab():
+    """Статический импорт PIL.ImageGrab.
+
+    Нужен именно обычный import: при lazy-импорте PyInstaller не включал модуль в
+    frozen-сборку, и снимок экрана в Jarvis.exe не работал. Сам импорт ленивый —
+    на скорость запуска приложения не влияет.
+    """
+    from PIL import ImageGrab as _imagegrab
+
+    return _imagegrab
+
 from config import FILE_LOCK, load_tasks, plural, save_tasks
 from assistant import day_tasks, file_ops
 from assistant.reply import Reply
@@ -1735,6 +1747,72 @@ def volume_mute():
     return press_key(
         VK_VOLUME_MUTE
     )
+
+
+def volume_unmute():
+
+    """Снимает заглушение: в Windows клавиша «громче» включает звук, если он был выключен."""
+
+    return press_key(
+        VK_VOLUME_UP
+    )
+
+
+# =========================================================
+# ГРОМКОСТЬ: понимаем формулировки целиком, а не по точному совпадению
+# =========================================================
+
+_VOLUME_NOUN = r"(?:громкост\w*|звук\w*|динамик\w*|наушник\w*)"
+# «на компьютере» — уточнение места, а не часть команды.
+_VOLUME_PLACE_RE = re.compile(
+    r"\s+на\s+(?:компьютере|компе|пк|ноутбуке|ноуте|системе|устройстве|колонках|наушниках)"
+)
+_VOLUME_UP_RE = re.compile(
+    rf"^(?:сделай\s+|сделайте\s+)?(?:"
+    rf"(?:по)?громче"
+    rf"|(?:увелич\w*|прибав\w*|добав\w*|подним\w*|повысь\w*)\s+{_VOLUME_NOUN}"
+    rf"|{_VOLUME_NOUN}\s+(?:погромче|громче|больше|выше|повыше)"
+    rf")$"
+)
+_VOLUME_DOWN_RE = re.compile(
+    rf"^(?:сделай\s+|сделайте\s+)?(?:"
+    rf"(?:по)?тише"
+    rf"|(?:убав\w*|уменьш\w*|сниз\w*)\s+{_VOLUME_NOUN}"
+    rf"|{_VOLUME_NOUN}\s+(?:потише|тише|меньше|ниже)"
+    rf")$"
+)
+_VOLUME_MUTE_RE = re.compile(
+    rf"^(?:"
+    rf"(?:выключ\w*|отключ\w*|заглуш\w*|убер\w*|переключ\w*)\s+{_VOLUME_NOUN}"
+    rf"|(?:без\s+звука|звук\s+выключ\w*|выключи\s+звук|muted|на\s+mute)"
+    rf")$"
+)
+_VOLUME_UNMUTE_RE = re.compile(
+    rf"^(?:"
+    rf"(?:включ\w*|верн\w*|разблокир\w*)\s+{_VOLUME_NOUN}"
+    rf"|(?:звук\s+включ\w*|включи\s+звук|unmute|с\s+mute|со\s+звука)"
+    rf")$"
+)
+
+
+def volume_action(text):
+    """Действие с громкостью: 'up', 'down', 'mute', 'unmute' или None.
+
+    Понимает и «сделай громче», и «увеличь громкость на компьютере», и «включи звук».
+    """
+    phrase = " ".join(str(text or "").lower().replace("ё", "е").split())
+    if not phrase:
+        return None
+    phrase = _VOLUME_PLACE_RE.sub(" ", phrase).strip()
+    if _VOLUME_MUTE_RE.match(phrase):
+        return "mute"
+    if _VOLUME_UNMUTE_RE.match(phrase):
+        return "unmute"
+    if _VOLUME_UP_RE.match(phrase):
+        return "up"
+    if _VOLUME_DOWN_RE.match(phrase):
+        return "down"
+    return None
 
 
 # =========================================================
@@ -3459,7 +3537,8 @@ def _file_command_reply(text):
 # =========================================================
 
 # Общая папка скриншотов Windows (Win+PrtScr): Изображения\Screenshots, в русской Windows — «Снимки экрана».
-_SCREENSHOTS_FOLDER_ID = "B7BEDE81-DF94-4682-A7D8-57A52620B86C"
+# FOLDERID_Screenshots = {b7bede81-df94-4682-a7d8-57a52620b86f} (см. документацию Microsoft).
+_SCREENSHOTS_FOLDER_ID = "B7BEDE81-DF94-4682-A7D8-57A52620B86F"
 
 
 def _resolve_screenshot_dir():
@@ -3499,9 +3578,13 @@ def _photos_app_installed():
 def open_image_file(path):
     """Открывает картинку в программе просмотра изображений, а не в браузере (как обычный файл).
 
-    Порядок: «Фотографии» Windows, затем классическая средство просмотра, затем ассоциация по умолчанию.
+    Порядок: штатный обработчик изображений Windows («Фотографии»), затем «Фотографии»
+    из списка приложений, затем классическое средство просмотра.
     """
     target = str(Path(path).resolve())
+    # Обработчик .png в Windows — «Фотографии»: открывается именно нужный файл, а не пустая галерея.
+    if _startfile(target):
+        return True
     if _photos_app_installed():
         try:
             subprocess.Popen(["explorer.exe", f"shell:AppsFolder\\{_PHOTOS_APP_ID}", target])
@@ -3513,33 +3596,42 @@ def open_image_file(path):
         return True
     except OSError as error:
         print(f"Не удалось открыть средство просмотра: {error}")
-    return _startfile(target)
+    return False
 
 
 def _make_screenshot_powershell(path) -> bool:
-    """Запасной захват экрана средствами Windows (PIL иногда не снимает экран)."""
+    """Запасной захват экрана средствами Windows (PIL иногда не снимает экран).
+
+    Путь передаётся через переменную окружения: у строкового `powershell -Command`
+    лишний аргумент не попадает в `$args`, и снимок сохранялся не туда.
+    """
     script = (
         "Add-Type -AssemblyName System.Windows.Forms,System.Drawing;"
         "$b=[System.Windows.Forms.SystemInformation]::VirtualScreen;"
         "$bmp=New-Object System.Drawing.Bitmap $b.Width,$b.Height;"
         "$g=[System.Drawing.Graphics]::FromImage($bmp);"
         "$g.CopyFromScreen($b.Location,[System.Drawing.Point]::Empty,$b.Size);"
-        "$bmp.Save($args[0],[System.Drawing.Imaging.ImageFormat]::Png);"
+        "$bmp.Save($env:JARVIS_SCREENSHOT_PATH,[System.Drawing.Imaging.ImageFormat]::Png);"
         "$g.Dispose();$bmp.Dispose();"
     )
-    try:
-        result = subprocess.run(
-            ["powershell", "-NoProfile", "-NonInteractive", "-Command", script, str(path)],
-            capture_output=True,
-            timeout=30,
-        )
-    except (OSError, subprocess.SubprocessError) as error:
-        print("Запасной снимок экрана не удался:", error)
-        return False
-    ok = result.returncode == 0 and path.exists() and path.stat().st_size > 0
-    if not ok:
-        print("Запасной снимок экрана вернул ошибку:", (result.stderr or b"")[:200])
-    return ok
+    env = dict(os.environ)
+    env["JARVIS_SCREENSHOT_PATH"] = str(path)
+    for shell in ("powershell", "pwsh"):
+        try:
+            result = subprocess.run(
+                [shell, "-NoProfile", "-NonInteractive", "-Command", script],
+                capture_output=True,
+                timeout=30,
+                env=env,
+            )
+        except (OSError, subprocess.SubprocessError) as error:
+            print(f"Запасной снимок экрана не удался ({shell}):", error)
+            continue
+        ok = result.returncode == 0 and path.exists() and path.stat().st_size > 0
+        if ok:
+            return True
+        print(f"Запасной снимок экрана вернул ошибку ({shell}):", (result.stderr or b"")[:200])
+    return False
 
 
 def make_screenshot():
@@ -3589,6 +3681,20 @@ def make_screenshot():
             error
         )
 
+        try:
+            # Обычный импорт: в собранном Jarvis.exe модуль лежит внутри пакета,
+            # и lazy-прокси иногда не до него добирается.
+            _pil_imagegrab().grab().save(path)
+
+            saved = bool(path.exists() and path.stat().st_size > 0)
+
+        except Exception as error:
+
+            print(
+                "Ошибка захвата экрана (PIL):",
+                error
+            )
+
     if not saved:
         # PIL не справился: снимаем средствами Windows.
         try:
@@ -3611,6 +3717,8 @@ _last_screenshot = None
 _last_screenshot_time = 0.0
 
 _SHOT_NOUN = r"(?:скриншот\w*|скрин\w*|снимок экрана|снимок)"
+# Что именно снимают: «сделай скриншот экрана», «сделай скриншот окна».
+_SHOT_TARGET = r"(?:экрана|экран|окна|окно|монитора|монитор|всего\s+экрана|всей\s+экрана)"
 
 _OPEN_SCREENSHOT_RE = re.compile(
     r"(?:открой|открыть|открин|открывай|открывайте|покажи|показать|запусти|запустить|посмотреть)\s+"
@@ -3625,12 +3733,19 @@ _OPEN_SHOT_DIR_RE = re.compile(
     + _SHOT_NOUN
 )
 
-# «сделай скриншот», «сделай снимок экрана», «сфотографируй экран», «скриншот сделай».
+# «сделай скриншот», «сделай снимок экрана», «сфотографируй экран», «скриншот сделай»,
+# «сделай скриншот экрана», «сделай скриншот окна», «скриншот».
 _MAKE_SCREENSHOT_RE = re.compile(
     r"^(?:"
-    r"(?:сделай|сделать|делай|возьми|займи|сфотографируй|сфоткай)\s+(?:" + _SHOT_NOUN + r"|экран)"
-    r"|(?:" + _SHOT_NOUN + r")\s+(?:сделай|сделать)"
-    r")$"
+    r"(?:сделай|сделать|делай|делать|возьми|возьмите|займи|займите|"
+    r"сфотографируй|сфоткай|заскриншоть|заскриншоти)\s+"
+    r"(?:весь\s+|всю\s+|всё\s+)?"
+    r"(?:" + _SHOT_NOUN + r"(?:\s+" + _SHOT_TARGET + r")?|" + _SHOT_TARGET + r")"
+    r"|(?:весь\s+|всю\s+|всё\s+)?" + _SHOT_NOUN + r"(?:\s+" + _SHOT_TARGET + r")?"
+    r"\s+(?:сделай|сделать|сделайте|давай|давайте)"
+    r"|(?:" + _SHOT_NOUN + r")"
+    r")$",
+    re.IGNORECASE,
 )
 
 # «сделай скриншот и открой его».
@@ -4229,6 +4344,10 @@ def _handle_search(command):
 
     if not query:
 
+        if place in ("", "web"):
+            # «открой что-нибудь для поиска в интернете»: открываем браузер сразу.
+            return _open_browser()
+
         site = {"youtube": "youtube", "wikipedia": "википедия", "google": "google", "yandex": "яндекс"}.get(place)
 
         return _open_known_site(site, f"Открываю сайт {site}.") if site else "Что именно найти?"
@@ -4661,45 +4780,30 @@ def handle_command(text):
             return "Переключаю на предыдущий трек."
         return "Не удалось переключить трек."
 
-    if text in [
-        "громче",
-        "сделай громче",
-        "погромче",
-        "сделай погромче",
-        "прибавь громкость",
-        "увеличь звук",
-        "прибавь звук",
-        "увеличь громкость"
-    ]:
+    volume_command = volume_action(text)
+
+    if volume_command == "up":
 
         if volume_up():
             return "Делаю громче."
         return "Не удалось изменить громкость."
 
-    if text in [
-        "тише",
-        "сделай тише",
-        "потише",
-        "сделай потише",
-        "убавь громкость",
-        "уменьши звук",
-        "убавь звук",
-        "уменьши громкость"
-    ]:
+    if volume_command == "down":
 
         if volume_down():
             return "Делаю тише."
         return "Не удалось изменить громкость."
 
-    if text in [
-        "выключи звук",
-        "без звука",
-        "убери звук",
-        "выключи громкость"
-    ]:
+    if volume_command == "mute":
 
         if volume_mute():
             return "Выключаю звук."
+        return "Не удалось изменить громкость."
+
+    if volume_command == "unmute":
+
+        if volume_unmute():
+            return "Включаю звук."
         return "Не удалось изменить громкость."
 
     # =====================================================

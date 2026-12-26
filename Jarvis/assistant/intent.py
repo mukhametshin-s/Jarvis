@@ -375,6 +375,15 @@ _PLACES = (
 _HEAD_PLACES = [(name, re.compile(rf"^{pattern}(?:\s+|$)")) for name, pattern in _PLACES]
 _TAIL_PLACES = [(name, re.compile(rf"(?:^|\s+){pattern}$")) for name, pattern in _PLACES]
 _BROWSER_AND_RE = re.compile(r"^(?:в\s+)?(?:яндекс\s+)?(?:браузер|интернет|гугл|хром)\s+(?:и\s+)?(?:там\s+)?(?=\S+)")
+# «открой что-нибудь для поиска в интернете» — это запуск браузера, а не поиск слова «что-нибудь».
+_BROWSER_REQUEST_RE = re.compile(
+    r"^(?:"
+    r"что[-\s]?(?:нибудь|нибут|то|угодно)"
+    r"|какой[-\s]?(?:нибудь|любой)(?:\s+(?:сайт|страниц\w*|ресурс))?"
+    r"|(?:браузер|интернет|поиск|поисковик|веб|сайт|страниц\w+)"
+    r")"
+    r"(?:\s+для\s+(?:поиск\w*|интернет\w*|веб\w*))?$"
+)
 _VIDEO_RE = re.compile(r"^(?:видео|видос|ролик|клип)\w*\s+(?:(?:про|о|об|с|на тему)\s+)?(?=\S)")
 _FILE_NAME_RE = re.compile(
     r"^[^/\\]+\.(?:py|txt|docx?|xlsx?|pptx?|pdf|csv|json|jpe?g|png|gif|mp3|mp4|avi|mkv|zip|rar|7z|exe|log|md|html?)$")
@@ -429,6 +438,9 @@ def parse(text):
         target, place = _strip_places(rest)
         if place == "files":
             target, place = rest, ""
+        # «открой что-нибудь для поиска в интернете» — открываем браузер, а не ищем слово «что-нибудь».
+        if _BROWSER_REQUEST_RE.match(normalize_text(target)):
+            return Intent("search", "", place or "web")
         # «включи видео про котиков» — это YouTube, а не приложение «видео про котиков».
         if place in ("", "youtube") and _VIDEO_RE.match(target):
             return Intent("search", _VIDEO_RE.sub("", target), "youtube")

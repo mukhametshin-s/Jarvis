@@ -463,10 +463,11 @@ class WindowsScreenshotFolder(unittest.TestCase):
         self.assertNotIn('Friday', self.commands._SCREENSHOTS_FOLDER_ID)
 
     def test_uses_windows_known_folder_screenshots(self):
-        self.assertEqual(self.commands._SCREENSHOTS_FOLDER_ID, 'B7BEDE81-DF94-4682-A7D8-57A52620B86C')
+        # FOLDERID_Screenshots = {b7bede81-df94-4682-a7d8-57a52620b86f} (документация Microsoft).
+        self.assertEqual(self.commands._SCREENSHOTS_FOLDER_ID, 'B7BEDE81-DF94-4682-A7D8-57A52620B86F')
         with patch.object(self.commands, '_shell_known_folder', return_value='D:/Pics/Screenshots') as shell:
             self.assertEqual(self.commands._resolve_screenshot_dir(), Path('D:/Pics/Screenshots'))
-        shell.assert_called_once_with('B7BEDE81-DF94-4682-A7D8-57A52620B86C')
+        shell.assert_called_once_with('B7BEDE81-DF94-4682-A7D8-57A52620B86F')
 
     def test_fallback_to_pictures_screenshots_or_russian_name(self):
         with TemporaryDirectory() as home, patch.object(self.commands, '_shell_known_folder', return_value=None), \
@@ -567,16 +568,26 @@ class ScreenshotInImageViewer(unittest.TestCase):
         path = Path('C:/Users/u/Pictures/Screenshots/a.png')
         with patch.object(self.commands, '_photos_app_installed', return_value=True), \
                 patch.object(self.commands.subprocess, 'Popen') as popen, \
-                patch.object(self.commands, '_startfile') as start:
+                patch.object(self.commands, '_startfile', return_value=False) as start:
             self.assertTrue(self.commands.open_image_file(path))
         args = popen.call_args.args[0]
         self.assertEqual(args[0], 'explorer.exe')
         self.assertIn('Microsoft.Windows.Photos_8wekyb3d8bbwe!App', args[1])
         self.assertTrue(args[2].endswith('a.png'))
-        start.assert_not_called()
+        self.assertTrue(start.called)
+
+    def test_default_image_handler_used_first(self):
+        path = Path('C:/x/a.png')
+        with patch.object(self.commands, '_photos_app_installed', return_value=True), \
+                patch.object(self.commands.subprocess, 'Popen') as popen, \
+                patch.object(self.commands, '_startfile', return_value=True) as start:
+            self.assertTrue(self.commands.open_image_file(path))
+        self.assertTrue(start.call_args.args[0].endswith('a.png'))
+        popen.assert_not_called()
 
     def test_classic_viewer_when_photos_missing(self):
         with patch.object(self.commands, '_photos_app_installed', return_value=False), \
+                patch.object(self.commands, '_startfile', return_value=False), \
                 patch.object(self.commands.subprocess, 'Popen') as popen:
             self.commands.open_image_file(Path('C:/x/a.png'))
         self.assertEqual(popen.call_args.args[0][0], 'rundll32.exe')
@@ -636,12 +647,12 @@ class SpeakFileNameOnly(unittest.TestCase):
 
 
 class VersionConsistency(unittest.TestCase):
-    """Версия 1.3.0 одинакова во всех artifact и инструкциях по релизу."""
+    """Версия одинакова во всех artifact и инструкциях по релизу."""
 
     def test_versions_match(self):
         import json
         import app_version
-        version = '1.3.0'
+        version = app_version.__version__
         self.assertEqual(app_version.__version__, version)
         self.assertIn(f'#define AppVersion "{version}"', (ROOT / 'Windows.iss').read_text(encoding='utf-8'))
         package = json.loads((ROOT.parent / 'package.json').read_text(encoding='utf-8'))

@@ -173,6 +173,54 @@ def _same_question(a: str, b: str) -> bool:
     return key(a) == key(b)
 
 
+# Модели, которые предлагаем вместо не ответившей. Ту модель, которая уже не справилась,
+# предлагать нельзя — пользователь получит то же самое и снова.
+_MODEL_SUGGESTIONS = {
+    "qwen3:8b": ("qwen2.5:3b", "qwen2.5:7b"),
+    "qwen3:4b": ("qwen2.5:3b", "qwen2.5:7b"),
+    "qwen2.5:7b": ("qwen2.5:3b", "qwen3:4b"),
+    "qwen2.5:3b": ("qwen2.5:1.5b", "llama3.2:3b", "qwen3:4b"),
+    "llama3.1:8b": ("llama3.2:3b", "qwen2.5:3b"),
+    "llama3.2:3b": ("qwen2.5:3b", "llama3.1:8b"),
+}
+
+
+def other_model_suggestion(model: str, installed=None) -> str:
+    """Другая модель для подсказки: та, что уже не ответила, не предлагается.
+
+    Пустая строка — подсказывать нечего (например, установлена ровно одна модель).
+    """
+    failed = str(model or "").strip().lower()
+    candidates = [name for name in _MODEL_SUGGESTIONS.get(failed, ()) if name.lower() != failed]
+    if not candidates:
+        candidates = [name for name in _MODEL_SUGGESTIONS.get(failed.split(":")[0], ())
+                      if name.lower() != failed]
+    installed_lower = [str(name).lower() for name in (installed or []) if name]
+    for name in candidates:
+        if name.lower() in installed_lower:
+            return name
+    for name in installed_lower:
+        if name and name != failed and not re.search(r"embed|bge-|minilm|rerank|whisper", name):
+            return name
+    return candidates[0] if candidates else ""
+
+
+def model_error_text(model: str, reason: str, installed=None) -> str:
+    """Понятное сообщение о сбое локальной модели (без совета «поставьте ту же модель»)."""
+    suggestion = other_model_suggestion(model, installed)
+    tail = f" Попробуйте другую модель, например {suggestion}." if suggestion else \
+        " Попробуйте выбрать другую модель в настройках."
+    if reason == "timeout":
+        return (f"Модель {model} не ответила за {int(OLLAMA_TIMEOUT)} секунд — "
+                f"она не успела прогреться или слишком тяжёлая.{tail}")
+    if reason == "empty":
+        return f"Модель {model} вернула пустой ответ.{tail}"
+    if reason == "garbage":
+        return f"Модель {model} ответила неразборчиво.{tail}"
+    return (f"Ollama вернула ошибку для модели {model}. "
+            f"Проверьте, что модель загружена: выполните ollama list.{tail}")
+
+
 class UniversalAIBrain:
     """Универсальный мозг ассистента с поддержкой Gemini, OpenRouter и Ollama."""
 
@@ -183,7 +231,10 @@ class UniversalAIBrain:
     def _get_system_prompt(self, local: bool = False) -> str:
         now = datetime.now().strftime("%d.%m.%Y, %H:%M")
         base = LOCAL_SYSTEM_PROMPT if local else SYSTEM_PROMPT
-        return f"{base}Сейчас {now}.\n" + memory_manager.get_system_prompt_context()
+        # Время уходит в конец промпта: неизменная часть остаётся в кэше префикса Ollama,
+        # и локальная модель не пересчитывает её на каждом запросе.
+        context = memory_manager.get_system_prompt_context()
+        return f"{base}{context}\nСейчас {now}."
 
     def _recent_history(self, user_text: str, limit: int) -> list:
         """Последние реплики диалога без прошлых ответов на этот же вопрос.
@@ -301,7 +352,7 @@ class UniversalAIBrain:
             clean_text = _clean_tts_text(strip_thinking(
                 (retry_choices[0].message.content or "") if retry_choices else ""))
             if is_unreadable_answer(user_text, clean_text):
-                self.last_error = f"Модель {model} ответила неразборчиво. Выберите в настройках другую."
+                self.last_error = model_error_text(model, "garbage")
                 return None
 
         if tool_results:
@@ -315,7 +366,7 @@ class UniversalAIBrain:
 
         if not clean_text:
             # Пустой ответ в историю не пишем: иначе модель потом отвечает сразу на все старые вопросы.
-            self.last_error = f"Модель {model} вернула пустой ответ. Попробуйте спросить ещё раз."
+            self.last_error = model_error_text(model, "empty")
             return None
 
         if save_history:
@@ -404,10 +455,11 @@ class UniversalAIBrain:
                                                        create=partial(ollama_manager.create_chat, client))
         except Exception as e:
             print(f"⚠️ Ошибка Ollama (модель {model}): {e}")
-            self.last_error = (
-                f"Модель {model} не успела ответить. Выберите в настройках более быструю, например qwen2.5:3b."
-                if "timeout" in type(e).__name__.lower()
-                else f"Ollama вернула ошибку для модели {model}. Проверьте её кнопкой в настройках."
+            timeout = "timeout" in type(e).__name__.lower()
+            self.last_error = model_error_text(
+                model,
+                "timeout" if timeout else "error",
+                ollama_manager.installed_models(url),
             )
             return None
         finally:

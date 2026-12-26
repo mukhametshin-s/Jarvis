@@ -35,6 +35,7 @@ from assistant.commands import (
     start_timer,
     volume_down,
     volume_mute,
+    volume_unmute,
     volume_up,
     youtube_search as internal_youtube_search,
 )
@@ -307,22 +308,27 @@ def tool_media_control(action: str) -> str:
 def tool_volume_control(action: str) -> str:
     """
     Управляет системной громкостью звука на компьютере.
-    Параметр action: 'up' (сделать громче), 'down' (сделать тише), 'mute' (включить/выключить звук).
+    Параметр action: 'up' (сделать громче), 'down' (сделать тише),
+    'mute' (выключить звук), 'unmute' (включить звук).
     """
     try:
         action = str(action if action is not None else "").lower().strip()
-        if action in ["up", "громче", "прибавить"]:
+        if action in ["up", "громче", "прибавить", "увеличить", "громче_на_компьютере"]:
             if volume_up():
                 return "Громкость увеличена."
             return "Не удалось увеличить громкость."
-        if action in ["down", "тише", "убавить"]:
+        if action in ["down", "тише", "убавить", "уменьшить"]:
             if volume_down():
                 return "Громкость уменьшена."
             return "Не удалось уменьшить громкость."
-        if action in ["mute", "без_звука", "выключить_звук", "мут"]:
+        if action in ["mute", "без_звука", "выключить_звук", "мут", "отключить", "выключить"]:
             if volume_mute():
-                return "Звук переключен."
-            return "Не удалось переключить звук."
+                return "Звук выключен."
+            return "Не удалось выключить звук."
+        if action in ["unmute", "включить", "включить_звук", "включить_громкость", "вернуть_звук"]:
+            if volume_unmute():
+                return "Звук включён."
+            return "Не удалось включить звук."
         return f"Неизвестная команда громкости: {action}"
     except Exception as e:
         return f"Ошибка управления громкостью: {str(e)}"
@@ -722,10 +728,10 @@ OPENAI_TOOLS_SCHEMA = [
         "type": "function",
         "function": {
             "name": "tool_volume_control",
-            "description": "Управление громкостью звука: 'up', 'down', 'mute'.",
+            "description": "Управление громкостью звука: 'up', 'down', 'mute', 'unmute'.",
             "parameters": {
                 "type": "object",
-                "properties": {"action": {"type": "string", "enum": ["up", "down", "mute"]}},
+                "properties": {"action": {"type": "string", "enum": ["up", "down", "mute", "unmute"]}},
                 "required": ["action"],
             },
         },

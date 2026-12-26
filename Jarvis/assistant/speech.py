@@ -167,8 +167,13 @@ def _transliterate_english_word(word: str) -> str:
 
 
 def prepare_tts_text(text: str) -> str:
-    """Возвращает текст для единого русского TTS без переключения языка голоса."""
-    return _LATIN_WORD_RE.sub(lambda match: _transliterate_english_word(match.group(0)), str(text or ""))
+    """Возвращает текст для единого русского TTS без переключения языка голоса.
+
+    Годы читаются словами с учётом падежа: «1899 года» -> «тысяча восемьсот
+    девяносто девятого года», чтобы голос не читал цифры поразрядно.
+    """
+    prepared = _substitute_years(str(text or ""))
+    return _LATIN_WORD_RE.sub(lambda match: _transliterate_english_word(match.group(0)), prepared)
 
 
 # =========================================================
@@ -305,6 +310,32 @@ _ORDINAL_TENS_NEUT = ("", "", "двадцатое", "тридцатое", "со�
 _ORDINAL_TENS_NEUT_GEN = ("", "", "двадцатого", "тридцатого", "сорокового", "пятидесятого",
                            "шестидесятого", "семидесятого", "восьмидесятого", "девяностого")
 
+# Падежи для календарного года: «в тысяча восемьсот девяносто девятом году».
+_ORDINAL_MASC_DAT = (
+    "первому", "второму", "третьему", "четвёртому", "пятому", "шестому", "седьмому",
+    "восьмому", "девятому", "десятому", "одиннадцатому", "двенадцатому", "тринадцатому",
+    "четырнадцатому", "пятнадцатому", "шестнадцатому", "семнадцатому", "восемнадцатому",
+    "девятнадцатому",
+)
+_ORDINAL_MASC_INS = (
+    "первым", "вторым", "третьим", "четвёртым", "пятым", "шестым", "седьмым",
+    "восьмым", "девятым", "десятым", "одиннадцатым", "двенадцатым", "тринадцатым",
+    "четырнадцатым", "пятнадцатым", "шестнадцатым", "семнадцатым", "восемнадцатым",
+    "девятнадцатым",
+)
+_ORDINAL_MASC_PREP = (
+    "первом", "втором", "третьем", "четвёртом", "пятом", "шестом", "седьмом",
+    "восьмом", "девятом", "десятом", "одиннадцатом", "двенадцатом", "тринадцатом",
+    "четырнадцатом", "пятнадцатом", "шестнадцатом", "семнадцатом", "восемнадцатом",
+    "девятнадцатом",
+)
+_ORDINAL_TENS_MASC_DAT = ("", "", "двадцатому", "тридцатому", "сороковому", "пятидесятому",
+                           "шестидесятому", "семидесятому", "восьмидесятому", "девяностому")
+_ORDINAL_TENS_MASC_INS = ("", "", "двадцатым", "тридцатым", "сороковым", "пятидесятым",
+                           "шестидесятым", "семидесятым", "восьмидесятым", "девяностым")
+_ORDINAL_TENS_MASC_PREP = ("", "", "двадцатом", "тридцатом", "сороковом", "пятидесятом",
+                           "шестидесятом", "семидесятом", "восьмидесятом", "девяностом")
+
 
 def ordinal_ru(number: int, feminine: bool = False, genitive: bool = False) -> str:
     """Порядковое числительное: 25 -> «двадцать пятое» (средний род), «двадцать пятый» (мужской).
@@ -329,17 +360,228 @@ def ordinal_ru(number: int, feminine: bool = False, genitive: bool = False) -> s
     return f"{_NUM_TENS[tens]} {unit_word}"
 
 
-def year_in_words(year: int) -> str:
-    """Год словами: 2026 -> «две тысячи двадцать шестого»."""
+_ORDINAL_CASES = ("nominative", "genitive", "dative", "instrumental", "prepositional")
+
+_ORDINAL_UNIT_BY_CASE = {
+    "nominative": _ORDINAL_MASC,
+    "genitive": _ORDINAL_MASC_GEN,
+    "dative": _ORDINAL_MASC_DAT,
+    "instrumental": _ORDINAL_MASC_INS,
+    "prepositional": _ORDINAL_MASC_PREP,
+}
+_ORDINAL_TENS_BY_CASE = {
+    "nominative": _ORDINAL_TENS_MASC,
+    "genitive": _ORDINAL_TENS_MASC_GEN,
+    "dative": _ORDINAL_TENS_MASC_DAT,
+    "instrumental": _ORDINAL_TENS_MASC_INS,
+    "prepositional": _ORDINAL_TENS_MASC_PREP,
+}
+
+
+def ordinal_ru_case(number: int, case: str = "nominative") -> str:
+    """Порядковое числительное мужского рода в нужном падеже.
+
+    99 -> «девяносто девятый» / «девяносто девятого» / «девяносто девятому» /
+    «девяносто девятым» / «девяносто девятом».
+    """
+    number = int(number)
+    if case not in _ORDINAL_CASES:
+        case = "nominative"
+    if number < 20:
+        return _ORDINAL_UNIT_BY_CASE[case][number - 1]
+    tens, unit = divmod(number, 10)
+    tens_word = _ORDINAL_TENS_BY_CASE[case][tens]
+    if not unit:
+        return tens_word
+    return f"{_NUM_TENS[tens]} {_ORDINAL_UNIT_BY_CASE[case][unit - 1]}"
+
+
+# Склонение «тысяч» в составе круглого года: «две тысячи» -> «двух тысяч».
+_THOUSANDS_DECLINED = {
+    1: {
+        "genitive": "одной тысячи",
+        "dative": "одной тысяче",
+        "instrumental": "одной тысячей",
+        "prepositional": "одной тысяче",
+    },
+    2: {
+        "genitive": "двух тысяч",
+        "dative": "двум тысячам",
+        "instrumental": "двумя тысячами",
+        "prepositional": "двух тысячах",
+    },
+}
+_THOUSANDS_LAST = {
+    "genitive": "тысяч",
+    "dative": "тысячам",
+    "instrumental": "тысячами",
+    "prepositional": "тысячах",
+}
+_NUM_OBLIQUE = {
+    3: {"genitive": "трёх", "dative": "трём", "instrumental": "тремя", "prepositional": "трёх"},
+    4: {"genitive": "четырёх", "dative": "четырём", "instrumental": "четырьмя",
+        "prepositional": "четырёх"},
+    5: {"genitive": "пяти", "dative": "пяти", "instrumental": "пятью", "prepositional": "пяти"},
+    6: {"genitive": "шести", "dative": "шести", "instrumental": "шестью", "prepositional": "шести"},
+    7: {"genitive": "семи", "dative": "семи", "instrumental": "семью", "prepositional": "семи"},
+    8: {"genitive": "восьми", "dative": "восьми", "instrumental": "восемью",
+        "prepositional": "восьми"},
+    9: {"genitive": "девяти", "dative": "девяти", "instrumental": "девятью",
+        "prepositional": "девяти"},
+}
+
+# Склонение сотен в составе круглого года: «девятьсот» -> «девятисот(ом)».
+_HUNDREDS_DECLINED = {
+    100: {"genitive": "ста", "dative": "стам", "instrumental": "стом", "prepositional": "стом"},
+    200: {"genitive": "двухсот", "dative": "двумстам", "instrumental": "двухсотом",
+          "prepositional": "двухсотом"},
+    300: {"genitive": "трёхсот", "dative": "трёмстам", "instrumental": "трёхсотом",
+          "prepositional": "трёхсотом"},
+    400: {"genitive": "четырёхсот", "dative": "четырёмстам", "instrumental": "четырёхсотом",
+          "prepositional": "четырёхсотом"},
+    500: {"genitive": "пятисот", "dative": "пятистам", "instrumental": "пятисотом",
+          "prepositional": "пятисотом"},
+    600: {"genitive": "шестисот", "dative": "шестистам", "instrumental": "шестисотом",
+          "prepositional": "шестисотом"},
+    700: {"genitive": "семисот", "dative": "семистам", "instrumental": "семисотом",
+          "prepositional": "семисотом"},
+    800: {"genitive": "восьмисот", "dative": "восьмистам", "instrumental": "восьмисотом",
+          "prepositional": "восьмисотом"},
+    900: {"genitive": "девятисот", "dative": "девятистам", "instrumental": "девятисотом",
+          "prepositional": "девятисотом"},
+}
+
+
+def _round_year_in_words(year: int, case: str) -> str:
+    """Круглый год (1900, 2000): склоняется только последнее слово составного числительного."""
+    if case == "nominative":
+        return number_to_words_ru(year)
+    thousands, hundreds = divmod(year, 1000)
+    if hundreds == 0:
+        if thousands in _THOUSANDS_DECLINED:
+            return _THOUSANDS_DECLINED[thousands][case]
+        oblique = _NUM_OBLIQUE.get(thousands)
+        if not oblique:
+            return number_to_words_ru(year)
+        return f"{oblique[case]} {_THOUSANDS_LAST[case]}"
+    # «одна тысяча девятьсот» -> «одна тысяча девятисот(ом)»: склоняется только сотня.
+    prefix = ""
+    if thousands:
+        prefix = number_to_words_ru(thousands * 1000) + " "
+    declined = _HUNDREDS_DECLINED.get(hundreds, {}).get(case)
+    if not declined:
+        declined = _NUM_HUNDREDS[hundreds]
+    return prefix + declined
+
+
+def year_in_words(year: int, case: str = "genitive") -> str:
+    """Год словами с учётом падежа.
+
+    2026 -> «две тысячи двадцать шестой» (именительный),
+    «две тысячи двадцать шестого» (родительный), «две тысячи двадцать шестому» (дательный),
+    «две тысячи двадцать шестым» (творительный), «две тысячи двадцать шестом» (предложный).
+
+    Склоняется только последняя часть составного числительного: «в две тысячи
+    двадцать шестом году», «в тысяча восемьсот девяносто девятом году».
+    """
     year = int(year)
+    if case not in _ORDINAL_CASES:
+        case = "genitive"
     tail = year % 100
     head = year - tail
+    if not tail:
+        return _round_year_in_words(year, case)
     prefix = ""
     if head:
         prefix = number_to_words_ru(head) + " "
-    if not tail:
-        return f"{prefix}года" if prefix else str(year)
-    return prefix + ordinal_ru(tail, genitive=True)
+    return prefix + ordinal_ru_case(tail, case)
+
+
+# Падеж, который задаёт слово «год»/«года»/«году» после числа.
+_YEAR_CASE_BY_WORD = {
+    "год": "nominative",
+    "года": "genitive",
+    "году": "prepositional",
+    "годом": "instrumental",
+    "годе": "prepositional",
+    "годы": "nominative",
+    "годах": "prepositional",
+    "годами": "instrumental",
+    "г.": "genitive",
+}
+_YEAR_ADJ_CASE = {
+    "го": "genitive",
+    "а": "genitive",
+    "ы": "genitive",
+    "ей": "genitive",
+    "ый": "nominative",
+    "ой": "nominative",
+    "й": "nominative",
+    "му": "dative",
+    "м": "prepositional",
+    "ом": "instrumental",
+}
+# Предлог перед годом задаёт падеж: «к 2025 году» -> дательный, «с 1953 года» -> родительный.
+_YEAR_PREP_CASE = {
+    "в": "prepositional",
+    "о": "prepositional",
+    "с": "genitive",
+    "от": "genitive",
+    "до": "genitive",
+    "к": "dative",
+    "по": "dative",
+}
+_YEAR_RE = re.compile(
+    r"(?P<prep>\b(?:в|о|с|от|до|к|по)\s+)?"
+    r"(?P<year>\d{4})"
+    r"(?P<adj>[-–—]?(?:го|му|м|ом|а|ы|ей|ый|ой|й))?"
+    r"(?P<space>\s*)"
+    r"(?P<case>годами|годах|годам|годом|годе|года|году|годы|год|г\.)?"
+    r"(?![а-яёa-z])",
+    re.IGNORECASE,
+)
+
+
+def _substitute_years(text: str) -> str:
+    """Заменяет цифровые годы словами с учётом контекста.
+
+    «1899 года» -> «тысяча восемьсот девяносто девятого года»,
+    «в 1899 году» -> «в тысяча восемьсот девяносто девятом году»,
+    «2024» -> «две тысячи двадцать четыре» (чтобы голос не читал цифры поразрядно).
+    """
+
+    def repl(match):
+        year = int(match.group("year"))
+        if not 1000 <= year <= 2999:
+            return match.group(0)
+        prefix = match.group("prep") or ""
+        adj_raw = match.group("adj") or ""
+        space = match.group("space") or ""
+        word = match.group("case") or ""
+        adj = adj_raw.lower().lstrip("-–—")
+        prep = prefix.strip().lower()
+        has_dash = adj_raw[:1] in ("-", "–", "—")
+        case = None
+        if adj and (word or has_dash):
+            case = _YEAR_ADJ_CASE.get(adj)
+        if not case:
+            if word == "году":
+                case = "dative" if prep in ("к", "по") else "prepositional"
+            elif word == "г.":
+                case = "prepositional" if prep in ("в", "о") else "genitive"
+            elif word:
+                case = _YEAR_CASE_BY_WORD.get(word)
+            elif prep and not adj:
+                case = _YEAR_PREP_CASE.get(prep)
+        if not case:
+            # Контекста года нет: читаем число кардинально, но суффиксы не трогаем.
+            if adj_raw:
+                return match.group(0)
+            return f"{prefix}{number_to_words_ru(year)}{space}{word}"
+        tail = f"{space or ' '}{word}" if word else ""
+        return f"{prefix}{year_in_words(year, case)}{tail}"
+
+    return _YEAR_RE.sub(repl, text)
 
 
 def date_in_words(day: int, month_name: str, year: int) -> str:

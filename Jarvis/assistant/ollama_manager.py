@@ -77,21 +77,43 @@ def is_running(openai_url: str) -> bool:
     return _get_json(_probe_root(openai_url) + "/api/version", timeout=0.7) is not None
 
 
-def installed_models(openai_url: str) -> list:
-    data = _get_json(_probe_root(openai_url) + "/api/tags", timeout=5.0)
-    if not isinstance(data, dict):
-        return []
-    models = data.get("models", [])
-    if not isinstance(models, list):
-        return []
-    return [m.get("name", "") for m in models if isinstance(m, dict)]
+_MODELS_CACHE = {}
+_MODELS_LOCK = threading.Lock()
+# Список моделей меняется редко: без кэша каждый запрос ждал лишний HTTP-обмен с сервером.
+MODELS_CACHE_TTL = 20.0
 
 
-def has_model(openai_url: str, model: str) -> bool:
+def installed_models(openai_url: str, max_age: float = MODELS_CACHE_TTL) -> list:
+    """Модели, установленные на сервере. Список кэшируется на несколько секунд."""
+    root = _probe_root(openai_url)
+    now = time.monotonic()
+    if max_age > 0:
+        with _MODELS_LOCK:
+            cached = _MODELS_CACHE.get(root)
+            if cached and now - cached[0] < max_age:
+                return list(cached[1])
+    data = _get_json(root + "/api/tags", timeout=5.0)
+    names = []
+    if isinstance(data, dict):
+        models = data.get("models", [])
+        if isinstance(models, list):
+            names = [m.get("name", "") for m in models if isinstance(m, dict)]
+    with _MODELS_LOCK:
+        _MODELS_CACHE[root] = (now, list(names))
+    return names
+
+
+def invalidate_models_cache() -> None:
+    """Забыть кэш моделей (после загрузки новой модели в настройках)."""
+    with _MODELS_LOCK:
+        _MODELS_CACHE.clear()
+
+
+def has_model(openai_url: str, model: str, max_age: float = MODELS_CACHE_TTL) -> bool:
     model = (model or "").strip()
     if not model:
         return False
-    names = installed_models(openai_url)
+    names = installed_models(openai_url, max_age=max_age)
     wanted = model if ":" in model else model + ":latest"
     return wanted in names
 
@@ -125,15 +147,16 @@ def _without_tools(request: dict) -> None:
         request["messages"] = messages
 
 
-def pick_model(openai_url: str, wanted: str):
+def pick_model(openai_url: str, wanted: str, max_age: float = MODELS_CACHE_TTL):
     """Модель, которой можно ответить: выбранная в настройках или, если её нет, лучшая из установленных.
 
     None — на сервере нет ни одной подходящей модели.
     """
     wanted = (wanted or "").strip()
-    if has_model(openai_url, wanted):
+    if wanted and has_model(openai_url, wanted, max_age=max_age):
         return wanted
-    models = [name for name in installed_models(openai_url) if name and not _NOT_CHAT_RE.search(name)]
+    models = [name for name in installed_models(openai_url, max_age=max_age)
+              if name and not _NOT_CHAT_RE.search(name)]
     models.sort(key=is_thinking_only)  # «думающие» — в последнюю очередь: голосом их слишком долго ждать
     families = [wanted.split(":")[0].lower()] if wanted else []
     for family in (*families, *_PREFERRED_FAMILIES):
@@ -200,17 +223,36 @@ def request_json(openai_url, model, messages, timeout=8.0, max_tokens=192):
         return content
 
 
-def preload_model(openai_url, model):
-    """Пустой generate загружает веса в память; не является диалогом и не скачивает модель."""
+def preload_model(openai_url, model, system: str = ""):
+    """Прогрев модели: пустой generate загружает веса в память.
+
+    Короткий чат с системным промптом дополнительно прогревает кэш префикса,
+    поэтому первый настоящий запрос обрабатывается заметно быстрее.
+    """
     if not model:
         return False
     body = {'model': model, 'keep_alive': '30m', 'stream': False}
     try:
         _post_json(_probe_root(openai_url) + '/api/generate', body, timeout=30)
-        return True
     except Exception as error:
         print(f'⚠️ Прогрев модели Ollama: {error}')
         return False
+    if system:
+        chat = {
+            'model': model,
+            'messages': [{'role': 'system', 'content': system},
+                         {'role': 'user', 'content': 'Привет.'}],
+            'keep_alive': '30m',
+            'stream': False,
+            'options': {'num_predict': 8, 'num_ctx': 2048},
+        }
+        if is_qwen3(model):
+            chat['think'] = False
+        try:
+            _post_json(_probe_root(openai_url) + '/api/chat', chat, timeout=60)
+        except Exception as error:
+            print(f'ℹ️ Прогрев префикса не удался: {error}')
+    return True
 
 
 def create_chat(client, **request):
@@ -517,13 +559,19 @@ def warm_up_async(settings: dict) -> None:
         try:
             if ensure_running(url):
                 model = settings.get("ollama_model", "")
-                picked = pick_model(url, model)
+                picked = pick_model(url, model, max_age=0)
                 if not picked:
                     print(f"⚠️ В Ollama нет моделей. Выполните: ollama pull {model or 'qwen3:8b'}")
                 elif picked != model:
                     print(f"⚠️ Модель {model} не установлена, отвечать будет {picked}.")
                 if picked:
-                    preload_model(url, picked)
+                    # Прогреваем и веса, и кэш префикса системного промпта.
+                    try:
+                        from assistant.ai_brain import LOCAL_SYSTEM_PROMPT
+
+                        preload_model(url, picked, LOCAL_SYSTEM_PROMPT)
+                    except Exception:
+                        preload_model(url, picked)
         except Exception as exc:
             print(f"⚠️ Автозапуск Ollama: {exc}")
 

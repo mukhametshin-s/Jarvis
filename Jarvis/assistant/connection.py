@@ -27,7 +27,7 @@ def _probe(name, model, key, url):
         from assistant import ollama_manager
         if not ollama_manager.ensure_running(url):
             raise ConnectionError(ollama_manager.last_error() or 'Ollama не запущена')
-        wanted, model = model, ollama_manager.pick_model(url, model)
+        wanted, model = model, ollama_manager.pick_model(url, model, max_age=0)
         if not model:
             raise ModelNotInstalled(wanted)
         timeout = 120  # первая загрузка 8B-модели в память может быть долгой
@@ -80,7 +80,7 @@ def check_connection(form=None):
                 message = f'{label} · {model}'
                 if name == 'ollama':
                     from assistant.ollama_manager import pick_model
-                    used = pick_model(settings['ollama_url'], model) or model
+                    used = pick_model(settings['ollama_url'], model, max_age=0) or model
                     if used != model:
                         message = f'{label} · {used} (модель {model} не установлена)'
                 return {'success': True, 'provider': name, 'message': message}
